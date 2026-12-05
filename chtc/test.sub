@@ -1,0 +1,27 @@
+# Build everything and run all correctness tests on any full-size modern GPU.
+universe        = container
+container_image = docker://nvidia/cuda:12.1.1-devel-ubuntu22.04
+executable      = run_job.sh
+arguments       = test $(Process)
+
+log    = logs/test_$(Cluster).log
+output = logs/test_$(Cluster)_$(Process).out
+error  = logs/test_$(Cluster)_$(Process).err
+
+should_transfer_files   = YES
+when_to_transfer_output = ON_EXIT
+transfer_input_files    = src.tar.gz
+transfer_output_files   = out_$(Process)
+
+request_gpus   = 1
+request_cpus   = 8
+request_memory = 32GB
+request_disk   = 20GB
+gpus_minimum_capability = 8.0
+gpus_maximum_capability = 9.0
+gpus_minimum_memory     = 20000
++WantGPULab    = true
++GPUJobLength  = "short"
++is_resumable  = true
+
+queue 1

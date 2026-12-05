@@ -1,0 +1,25 @@
+# Toolchain smoke test on any full-size modern GPU.
+universe        = container
+container_image = docker://nvidia/cuda:12.1.1-devel-ubuntu22.04
+executable      = run_job.sh
+arguments       = smoke $(Process)
+
+log    = logs/smoke_$(Cluster).log
+output = logs/smoke_$(Cluster)_$(Process).out
+error  = logs/smoke_$(Cluster)_$(Process).err
+
+should_transfer_files   = YES
+when_to_transfer_output = ON_EXIT
+transfer_input_files    = src.tar.gz
+transfer_output_files   = out_$(Process)
+
+request_gpus   = 1
+request_cpus   = 2
+request_memory = 8GB
+request_disk   = 20GB
+gpus_minimum_capability = 8.0
+gpus_maximum_capability = 9.0
++WantGPULab    = true
++GPUJobLength  = "short"
+
+queue 1

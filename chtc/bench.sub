@@ -1,0 +1,29 @@
+# Final attention benchmarks: three independent runs, one at a time, all on A100-SXM4-80GB.
+# The capability and memory limits exclude 40 GB cards and MIG slices. The CPU baseline
+# runs in the same job, so speedups compare hardware from one node.
+universe        = container
+container_image = docker://nvidia/cuda:12.1.1-devel-ubuntu22.04
+executable      = run_job.sh
+arguments       = bench $(Process)
+
+log    = logs/bench_$(Cluster).log
+output = logs/bench_$(Cluster)_$(Process).out
+error  = logs/bench_$(Cluster)_$(Process).err
+
+should_transfer_files   = YES
+when_to_transfer_output = ON_EXIT
+transfer_input_files    = src.tar.gz
+transfer_output_files   = out_$(Process)
+
+request_gpus   = 1
+request_cpus   = 16
+request_memory = 64GB
+request_disk   = 20GB
+gpus_minimum_capability = 8.0
+gpus_maximum_capability = 8.0
+gpus_minimum_memory     = 80000
++WantGPULab    = true
++GPUJobLength  = "short"
+
+max_materialize = 1
+queue 3
