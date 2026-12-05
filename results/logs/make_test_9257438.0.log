@@ -1,0 +1,110 @@
+build/test_cpu
+Tolerance: max abs error 1e-05 (normalised by max|V| = 1; FP16 spacing near 1 is 9.8e-04).
+Relative error is reported for elements with |reference| >= 1e-02.
+
+PASS FP16 encode and decode                             88075 checks
+PASS generator values exact and in range               552968 checks
+PASS regenerated KV is bit-identical on the host           17 checks
+PASS scalar dot products exact, contiguous                290 checks
+PASS scalar, contiguous                                    46 checks  max abs err 2.25e-06  max rel err 8.18e-06
+PASS avx2, 1 thread(s), contiguous                         46 checks  max abs err 2.25e-06  max rel err 5.16e-06
+PASS avx2, 2 thread(s), contiguous                         46 checks  max abs err 2.25e-06  max rel err 5.16e-06
+PASS avx2, 7 thread(s), contiguous                         46 checks  max abs err 2.25e-06  max rel err 5.16e-06
+PASS scalar dot products exact, paged ordered             290 checks
+PASS scalar, paged ordered                                 46 checks  max abs err 2.25e-06  max rel err 8.18e-06
+PASS avx2, 1 thread(s), paged ordered                      46 checks  max abs err 2.25e-06  max rel err 5.16e-06
+PASS avx2, 2 thread(s), paged ordered                      46 checks  max abs err 2.25e-06  max rel err 5.16e-06
+PASS avx2, 7 thread(s), paged ordered                      46 checks  max abs err 2.25e-06  max rel err 5.16e-06
+PASS scalar dot products exact, paged shuffled            290 checks
+PASS scalar, paged shuffled                                46 checks  max abs err 2.25e-06  max rel err 8.18e-06
+PASS avx2, 1 thread(s), paged shuffled                     46 checks  max abs err 2.25e-06  max rel err 5.16e-06
+PASS avx2, 2 thread(s), paged shuffled                     46 checks  max abs err 2.25e-06  max rel err 5.16e-06
+PASS avx2, 7 thread(s), paged shuffled                     46 checks  max abs err 2.25e-06  max rel err 5.16e-06
+PASS scalar dot products exact, paged, hostile padding       290 checks
+PASS scalar, paged, hostile padding                        46 checks  max abs err 2.25e-06  max rel err 8.18e-06
+PASS avx2, 1 thread(s), paged, hostile padding             46 checks  max abs err 2.25e-06  max rel err 5.16e-06
+PASS avx2, 2 thread(s), paged, hostile padding             46 checks  max abs err 2.25e-06  max rel err 5.16e-06
+PASS avx2, 7 thread(s), paged, hostile padding             46 checks  max abs err 2.25e-06  max rel err 5.16e-06
+PASS allocator, random alloc/free, ordered             521220 checks
+PASS allocator, random alloc/free, shuffled            520960 checks
+PASS allocator, double free and shuffling                  11 checks
+PASS scheduler, worked example from DESIGN.md             576 checks
+PASS scheduler, self-eviction and returned pages          279 checks
+PASS scheduler, oversized requests and idle gaps          107 checks
+PASS scheduler, 3000 random traces, newest            7039621 checks
+PASS scheduler, 3000 random traces, newest, on admit   7039621 checks
+PASS scheduler, 3000 random traces, largest           7071466 checks
+PASS scheduler, 3000 random traces, largest, on admit   7052961 checks
+PASS trace parsing                                         25 checks
+PASS Poisson arrivals and drop_oversized                   10 checks
+
+PASS: 35 groups passed, 0 failed
+build/test_gpu
+Tolerance: max abs error 1e-05 (normalised by max|V| = 1; FP16 spacing near 1 is 9.8e-04).
+Relative error is reported for elements with |reference| >= 1e-02.
+
+GPU: NVIDIA H200
+
+PASS basic, contiguous                                    144 checks  max abs err 3.78e-07  max rel err 8.44e-06
+PASS basic, contiguous, dots == CPU                       293 checks
+PASS opt, contiguous                                      144 checks  max abs err 4.00e-07  max rel err 4.45e-06
+PASS opt, contiguous, dots == CPU                         293 checks
+PASS split-K 64, contiguous                               144 checks  max abs err 4.20e-07  max rel err 4.10e-06
+PASS split-K 64, contiguous, dots == CPU                  293 checks
+PASS split-K 128, contiguous                              144 checks  max abs err 4.62e-07  max rel err 4.26e-06
+PASS split-K 128, contiguous, dots == CPU                 293 checks
+PASS split-K 256, contiguous                              144 checks  max abs err 3.95e-07  max rel err 4.26e-06
+PASS split-K 256, contiguous, dots == CPU                 293 checks
+PASS split-K 512, contiguous                              144 checks  max abs err 3.25e-07  max rel err 4.45e-06
+PASS split-K 512, contiguous, dots == CPU                 293 checks
+PASS basic, paged ordered                                 144 checks  max abs err 3.78e-07  max rel err 8.44e-06
+PASS basic, paged ordered, dots == CPU                    293 checks
+PASS opt, paged ordered                                   144 checks  max abs err 4.00e-07  max rel err 4.45e-06
+PASS opt, paged ordered, dots == CPU                      293 checks
+PASS split-K 64, paged ordered                            144 checks  max abs err 4.20e-07  max rel err 4.10e-06
+PASS split-K 64, paged ordered, dots == CPU               293 checks
+PASS split-K 128, paged ordered                           144 checks  max abs err 4.62e-07  max rel err 4.26e-06
+PASS split-K 128, paged ordered, dots == CPU              293 checks
+PASS split-K 256, paged ordered                           144 checks  max abs err 3.95e-07  max rel err 4.26e-06
+PASS split-K 256, paged ordered, dots == CPU              293 checks
+PASS split-K 512, paged ordered                           144 checks  max abs err 3.25e-07  max rel err 4.45e-06
+PASS split-K 512, paged ordered, dots == CPU              293 checks
+PASS basic, paged shuffled                                144 checks  max abs err 3.78e-07  max rel err 8.44e-06
+PASS basic, paged shuffled, dots == CPU                   293 checks
+PASS opt, paged shuffled                                  144 checks  max abs err 4.00e-07  max rel err 4.45e-06
+PASS opt, paged shuffled, dots == CPU                     293 checks
+PASS split-K 64, paged shuffled                           144 checks  max abs err 4.20e-07  max rel err 4.10e-06
+PASS split-K 64, paged shuffled, dots == CPU              293 checks
+PASS split-K 128, paged shuffled                          144 checks  max abs err 4.62e-07  max rel err 4.26e-06
+PASS split-K 128, paged shuffled, dots == CPU             293 checks
+PASS split-K 256, paged shuffled                          144 checks  max abs err 3.95e-07  max rel err 4.26e-06
+PASS split-K 256, paged shuffled, dots == CPU             293 checks
+PASS split-K 512, paged shuffled                          144 checks  max abs err 3.25e-07  max rel err 4.45e-06
+PASS split-K 512, paged shuffled, dots == CPU             293 checks
+PASS basic, paged, hostile padding                        144 checks  max abs err 3.78e-07  max rel err 8.44e-06
+PASS basic, paged, hostile padding, dots == CPU           293 checks
+PASS opt, paged, hostile padding                          144 checks  max abs err 4.00e-07  max rel err 4.45e-06
+PASS opt, paged, hostile padding, dots == CPU             293 checks
+PASS split-K 64, paged, hostile padding                   144 checks  max abs err 4.20e-07  max rel err 4.10e-06
+PASS split-K 64, paged, hostile padding, dots == CPU       293 checks
+PASS split-K 128, paged, hostile padding                  144 checks  max abs err 4.62e-07  max rel err 4.26e-06
+PASS split-K 128, paged, hostile padding, dots == CPU       293 checks
+PASS split-K 256, paged, hostile padding                  144 checks  max abs err 3.95e-07  max rel err 4.26e-06
+PASS split-K 256, paged, hostile padding, dots == CPU       293 checks
+PASS split-K 512, paged, hostile padding                  144 checks  max abs err 3.25e-07  max rel err 4.45e-06
+PASS split-K 512, paged, hostile padding, dots == CPU       293 checks
+PASS basic, one plan reused for every batch                80 checks  max abs err 1.96e-07  max rel err 8.44e-06
+PASS opt, one plan reused for every batch                  80 checks  max abs err 4.00e-07  max rel err 4.45e-06
+PASS split-K 64, one plan reused for every batch           80 checks  max abs err 4.20e-07  max rel err 4.10e-06
+PASS split-K 128, one plan reused for every batch          80 checks  max abs err 4.62e-07  max rel err 4.10e-06
+PASS split-K 256, one plan reused for every batch          80 checks  max abs err 3.95e-07  max rel err 4.10e-06
+PASS split-K 512, one plan reused for every batch          80 checks  max abs err 3.25e-07  max rel err 4.45e-06
+PASS KV regeneration is bit-identical to the host          13 checks
+PASS replay on the GPU and simulated, basic                57 checks
+     116 evictions in total, checksum e1820db923ea6955, max abs error 3.06e-07
+PASS replay on the GPU and simulated, opt                  57 checks
+     116 evictions in total, checksum 24fb8878f621d6e3, max abs error 2.18e-07
+PASS replay on the GPU and simulated, splitk               57 checks
+     116 evictions in total, checksum f886e27302cd6903, max abs error 2.18e-07
+
+PASS: 58 groups passed, 0 failed

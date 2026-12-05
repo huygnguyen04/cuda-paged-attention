@@ -6,6 +6,7 @@ build/
 
 # Job output (lives in ~/cpa-jobs on CHTC, never in the repo)
 logs/
+!results/logs/
 out_*/
 *.tar.gz
 

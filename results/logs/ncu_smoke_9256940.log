@@ -1,0 +1,6 @@
+# ncu attempt from the smoke job (cluster 9256940), chtc/jobs/smoke.sh
+NVIDIA (R) Nsight Compute Command Line Profiler
+Version 2023.1.1.0 (build 32678585) (public-release)
+==ERROR== ERR_NVGPUCTRPERM - The user does not have permission to access NVIDIA GPU Performance Counters on the target device 0. For instructions on enabling permissions and to get more information se
+==WARNING== No kernels were profiled.
+ncu failed (exit 1)
