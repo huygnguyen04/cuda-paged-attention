@@ -1,0 +1,137 @@
+# demo DAG test run, demo-20261204-220944 (chtc/demo.dag), GPU step output
+name, memory.used [MiB], memory.total [MiB]
+NVIDIA H200, 4 MiB, 143771 MiB
+
+================ policy: evict-newest ================
+trace demo: 24 requests (0 rejected: need more than 60 pages alone)
+pool: 60 pages of 0.25 MiB = 15.0 MiB | policy newest | placement ordered | max running 256
+executor: GPU executor on NVIDIA H200, kernel splitk (chunk 128), 32 heads, pool of 60 pages (15 MiB)
+
+      step 4: admit request 0: prompt 74 tokens, output 74, 5 pages
+step      4  running    1  waiting     0  pages      5/60       8.3%       1.2 MiB  admit   1  readmit   0
+      step 6: admit request 1: prompt 144 tokens, output 53, 10 pages
+      step 13: admit request 2: prompt 63 tokens, output 33, 4 pages
+      step 13: admit request 3: prompt 79 tokens, output 44, 5 pages
+      step 14: admit request 4: prompt 141 tokens, output 38, 9 pages
+      step 15: admit request 5: prompt 239 tokens, output 56, 15 pages
+step     29  running    6  waiting     1  pages     55/60      91.7%      13.8 MiB  admit   0  readmit   0
+      step 42: evict request 5: cache of 17 pages, 266 tokens to regenerate
+step     42  running    5  waiting     2  pages     44/60      73.3%      11.0 MiB  admit   0  readmit   0
+      step 46: readmit request 5: regenerate 266 tokens, 17 pages
+step     54  running    4  waiting     1  pages     47/60      78.3%      11.8 MiB  admit   0  readmit   0
+      step 57: admit request 6: prompt 293 tokens, output 66, 19 pages
+      step 59: admit request 7: prompt 136 tokens, output 31, 9 pages
+      step 75: admit request 8: prompt 149 tokens, output 31, 10 pages
+      step 75: admit request 9: prompt 157 tokens, output 43, 10 pages
+      step 78: admit request 10: prompt 134 tokens, output 74, 9 pages
+step     79  running    5  waiting     3  pages     60/60     100.0%      15.0 MiB  admit   0  readmit   0
+      step 83: evict request 10: cache of 9 pages, 139 tokens to regenerate
+step     83  running    4  waiting     4  pages     52/60      86.7%      13.0 MiB  admit   0  readmit   0
+      step 90: readmit request 10: regenerate 139 tokens, 9 pages
+step    104  running    4  waiting     6  pages     56/60      93.3%      14.0 MiB  admit   0  readmit   0
+      step 106: admit request 11: prompt 252 tokens, output 80, 16 pages
+      step 110: evict request 11: cache of 16 pages, 256 tokens to regenerate
+step    110  running    3  waiting     7  pages     45/60      75.0%      11.2 MiB  admit   0  readmit   0
+      step 118: admit request 12: prompt 111 tokens, output 41, 7 pages
+      step 118: readmit request 11: regenerate 256 tokens, 17 pages
+      step 123: admit request 13: prompt 133 tokens, output 35, 9 pages
+      step 123: admit request 14: prompt 36 tokens, output 35, 3 pages
+      step 123: admit request 15: prompt 68 tokens, output 59, 5 pages
+step    129  running    6  waiting     7  pages     54/60      90.0%      13.5 MiB  admit   0  readmit   0
+      step 150: evict request 15: cache of 6 pages, 95 tokens to regenerate
+step    150  running    5  waiting     9  pages     56/60      93.3%      14.0 MiB  admit   0  readmit   0
+step    154  running    5  waiting     9  pages     58/60      96.7%      14.5 MiB  admit   0  readmit   0
+      step 158: admit request 16: prompt 120 tokens, output 48, 8 pages
+      step 158: readmit request 15: regenerate 95 tokens, 6 pages
+      step 159: admit request 17: prompt 106 tokens, output 35, 7 pages
+      step 159: admit request 18: prompt 151 tokens, output 54, 10 pages
+      step 159: admit request 19: prompt 122 tokens, output 60, 8 pages
+      step 165: evict request 19: cache of 8 pages, 128 tokens to regenerate
+step    165  running    5  waiting     5  pages     52/60      86.7%      13.0 MiB  admit   0  readmit   0
+step    179  running    5  waiting     5  pages     56/60      93.3%      14.0 MiB  admit   0  readmit   0
+      step 194: admit request 20: prompt 110 tokens, output 65, 7 pages
+      step 194: admit request 21: prompt 125 tokens, output 65, 8 pages
+      step 194: admit request 22: prompt 43 tokens, output 32, 3 pages
+      step 194: readmit request 19: regenerate 128 tokens, 9 pages
+step    204  running    6  waiting     1  pages     54/60      90.0%      13.5 MiB  admit   0  readmit   0
+      step 206: admit request 23: prompt 271 tokens, output 79, 17 pages
+      step 207: evict request 23: cache of 17 pages, 272 tokens to regenerate
+step    207  running    5  waiting     1  pages     43/60      71.7%      10.8 MiB  admit   0  readmit   0
+      step 213: readmit request 23: regenerate 272 tokens, 18 pages
+step    229  running    4  waiting     0  pages     51/60      85.0%      12.8 MiB  admit   0  readmit   0
+step    254  running    3  waiting     0  pages     43/60      71.7%      10.8 MiB  admit   0  readmit   0
+step    279  running    1  waiting     0  pages     22/60      36.7%       5.5 MiB  admit   0  readmit   0
+
+finished 24 requests in 287 steps (last step 290); 0 rejected as too large
+  evictions 6, tokens regenerated 1156 (first-time prefill 3257 tokens)
+  peak pages 60 of 60 (100.0%), mean 48.9, peak running 6
+  latency in steps: mean 85.1, p95 139; 4.29 tokens per step
+  time: scheduler 0.14 ms, upload 7.87 ms, kv generation 59.70 ms, attention 555.90 ms, wall 628.03 ms
+
+================ policy: evict-largest ================
+trace demo: 24 requests (0 rejected: need more than 60 pages alone)
+pool: 60 pages of 0.25 MiB = 15.0 MiB | policy largest | placement ordered | max running 256
+executor: GPU executor on NVIDIA H200, kernel splitk (chunk 128), 32 heads, pool of 60 pages (15 MiB)
+
+      step 4: admit request 0: prompt 74 tokens, output 74, 5 pages
+step      4  running    1  waiting     0  pages      5/60       8.3%       1.2 MiB  admit   1  readmit   0
+      step 6: admit request 1: prompt 144 tokens, output 53, 10 pages
+      step 13: admit request 2: prompt 63 tokens, output 33, 4 pages
+      step 13: admit request 3: prompt 79 tokens, output 44, 5 pages
+      step 14: admit request 4: prompt 141 tokens, output 38, 9 pages
+      step 15: admit request 5: prompt 239 tokens, output 56, 15 pages
+step     29  running    6  waiting     1  pages     55/60      91.7%      13.8 MiB  admit   0  readmit   0
+      step 42: evict request 5: cache of 17 pages, 266 tokens to regenerate
+step     42  running    5  waiting     2  pages     44/60      73.3%      11.0 MiB  admit   0  readmit   0
+      step 46: readmit request 5: regenerate 266 tokens, 17 pages
+step     54  running    4  waiting     1  pages     47/60      78.3%      11.8 MiB  admit   0  readmit   0
+      step 57: admit request 6: prompt 293 tokens, output 66, 19 pages
+      step 59: admit request 7: prompt 136 tokens, output 31, 9 pages
+      step 75: admit request 8: prompt 149 tokens, output 31, 10 pages
+      step 75: admit request 9: prompt 157 tokens, output 43, 10 pages
+      step 78: admit request 10: prompt 134 tokens, output 74, 9 pages
+step     79  running    5  waiting     3  pages     60/60     100.0%      15.0 MiB  admit   0  readmit   0
+      step 83: evict request 6: cache of 20 pages, 319 tokens to regenerate
+step     83  running    4  waiting     4  pages     41/60      68.3%      10.2 MiB  admit   0  readmit   0
+      step 90: readmit request 6: regenerate 319 tokens, 20 pages
+step    104  running    4  waiting     6  pages     56/60      93.3%      14.0 MiB  admit   0  readmit   0
+      step 106: admit request 11: prompt 252 tokens, output 80, 16 pages
+      step 107: evict request 6: cache of 21 pages, 336 tokens to regenerate
+step    107  running    3  waiting     6  pages     39/60      65.0%       9.8 MiB  admit   0  readmit   0
+      step 118: admit request 12: prompt 111 tokens, output 41, 7 pages
+      step 118: readmit request 6: regenerate 336 tokens, 22 pages
+step    129  running    4  waiting    10  pages     60/60     100.0%      15.0 MiB  admit   0  readmit   0
+      step 134: evict request 6: cache of 22 pages, 352 tokens to regenerate
+step    134  running    3  waiting    11  pages     38/60      63.3%       9.5 MiB  admit   0  readmit   0
+      step 152: readmit request 6: regenerate 352 tokens, 23 pages
+step    154  running    3  waiting    11  pages     52/60      86.7%      13.0 MiB  admit   0  readmit   0
+      step 159: admit request 13: prompt 133 tokens, output 35, 9 pages
+      step 159: admit request 14: prompt 36 tokens, output 35, 3 pages
+      step 159: admit request 15: prompt 68 tokens, output 59, 5 pages
+      step 159: admit request 16: prompt 120 tokens, output 48, 8 pages
+      step 159: admit request 17: prompt 106 tokens, output 35, 7 pages
+step    179  running    6  waiting     6  pages     58/60      96.7%      14.5 MiB  admit   0  readmit   0
+      step 186: admit request 18: prompt 151 tokens, output 54, 10 pages
+      step 186: admit request 19: prompt 122 tokens, output 60, 8 pages
+      step 192: evict request 13: cache of 11 pages, 166 tokens to regenerate
+step    192  running    6  waiting     5  pages     50/60      83.3%      12.5 MiB  admit   0  readmit   0
+      step 194: admit request 20: prompt 110 tokens, output 65, 7 pages
+      step 194: readmit request 13: regenerate 166 tokens, 11 pages
+      step 196: admit request 21: prompt 125 tokens, output 65, 8 pages
+      step 196: admit request 22: prompt 43 tokens, output 32, 3 pages
+step    204  running    7  waiting     1  pages     60/60     100.0%      15.0 MiB  admit   0  readmit   0
+step    229  running    4  waiting     1  pages     44/60      73.3%      11.0 MiB  admit   0  readmit   0
+      step 240: admit request 23: prompt 271 tokens, output 79, 17 pages
+step    254  running    3  waiting     0  pages     41/60      68.3%      10.2 MiB  admit   0  readmit   0
+step    279  running    1  waiting     0  pages     20/60      33.3%       5.0 MiB  admit   0  readmit   0
+step    304  running    1  waiting     0  pages     21/60      35.0%       5.2 MiB  admit   0  readmit   0
+
+finished 24 requests in 315 steps (last step 318); 0 rejected as too large
+  evictions 5, tokens regenerated 1439 (first-time prefill 3257 tokens)
+  peak pages 60 of 60 (100.0%), mean 44.5, peak running 7
+  latency in steps: mean 92.7, p95 139; 3.91 tokens per step
+  time: scheduler 0.14 ms, upload 8.29 ms, kv generation 7.93 ms, attention 6.80 ms, wall 27.99 ms
+
+GPU memory at the end (the replay frees its pool on exit):
+memory.used [MiB], memory.total [MiB]
+4 MiB, 143771 MiB
