@@ -23,7 +23,7 @@ trace with the simple scheduler of `DESIGN.md` gave these peak demands and evict
 |---|---|---|
 | `synthetic_uniform.csv` | 256, 512, 1024 pages: 86/61, 70/58, 45/48 evictions | 2048 pages (peak use 1704) |
 | `synthetic_mixed.csv` | 400, 800, 1200, 2000 pages: 73/49, 61/37, 46/21, 17/13 evictions | above 2000 pages |
-| `demo.csv` | recommended 60 pages: 6/5 evictions in 291/319 steps | |
+| `demo.csv` | recommended 60 pages: 6/5 evictions in 287/315 executed steps (last step 290/318) | |
 
 Evict-largest regenerates more tokens on the mixed trace because it throws away the long caches.
 

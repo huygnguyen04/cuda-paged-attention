@@ -157,6 +157,7 @@ int run(int argc, char** argv) {
     for (int batch : cfg.batches)
       for (int ctx : cfg.ctxs) run_config(csv, cfg, "threads", batch, ctx, variants);
   }
+  csv << "# loadavg_end=" << first_line("/proc/loadavg") << "\n";
   if (!csv) throw std::runtime_error("writing the CSV failed");
   return 0;
 }

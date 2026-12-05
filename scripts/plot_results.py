@@ -16,6 +16,7 @@ import glob
 import os
 import re
 import sys
+import textwrap
 
 import matplotlib
 import matplotlib.patches
@@ -80,11 +81,26 @@ def pick_model(files, key, what):
 
 def main_heads(df):
     """The benchmarks sweep batch and context at one head count; keep the commonest."""
-    if df.empty or df["heads"].nunique() == 1:
+    real = df[df["heads"] > 0] if not df.empty else df
+    if real.empty or real["heads"].nunique() == 1:
         return df
-    heads = df["heads"].mode()[0]
+    heads = real["heads"].mode()[0]
     print(f"several head counts found, plotting heads={heads}")
-    return df[df["heads"] == heads]
+    return df[(df["heads"] == heads) | (df["heads"] == 0)]
+
+
+def pow2_ylim(ax):
+    """Extend a log2 axis to the enclosing powers of two, so every value sits between labelled ticks."""
+    lo, hi = ax.get_ylim()
+    ax.set_ylim(2 ** np.floor(np.log2(lo)), 2 ** np.ceil(np.log2(hi)))
+
+
+def floor_note(gpu_rows):
+    """Launch floor: the empty-kernel time per launch, for the notes of kernel-time ratios."""
+    f = gpu_rows[gpu_rows["impl"] == "cuda_empty"] if not gpu_rows.empty else gpu_rows
+    if f.empty:
+        return ""
+    return f"; launch floor {f['median_us'].median():.1f} us per kernel (split-K launches 2, basic 3)"
 
 
 def stack(files):
@@ -116,8 +132,10 @@ def style():
 
 
 def finish(fig, plots, name, note, top=1.0):
-    fig.text(0.01, 0.005, note, fontsize=7, color=INK2, ha="left", va="bottom")
-    fig.tight_layout(rect=(0, 0.03, 1, top))
+    width_chars = int(fig.get_figwidth() * 17)  # about 17 characters per inch at 7 pt
+    lines = textwrap.wrap(note, width_chars)
+    fig.text(0.01, 0.005, chr(10).join(lines), fontsize=7, color=INK2, ha="left", va="bottom")
+    fig.tight_layout(rect=(0, 0.03 + 0.028 * (len(lines) - 1), 1, top))
     fig.savefig(os.path.join(plots, name))
     plt.close(fig)
     print("wrote", name)
@@ -142,7 +160,9 @@ def line(ax, x, d, color, marker, label, linestyle="-"):
 def log2_axis(ax, which, values):
     (ax.set_xscale if which == "x" else ax.set_yscale)("log", base=2)
     if which == "x":
-        ax.set_xticks(sorted(values))
+        # Label powers of two only; 1040 and 2064 would overprint 1024 and 2048.
+        ticks = sorted(v for v in values if v > 0 and (int(v) & (int(v) - 1)) == 0) or sorted(values)
+        ax.set_xticks(ticks)
         ax.get_xaxis().set_major_formatter(matplotlib.ticker.ScalarFormatter())
         ax.minorticks_off()
 
@@ -162,6 +182,7 @@ def hw_note(gpu=None, cpu=None, extra="", spread="band"):
 
 def fig1(gpu_rows, cpu_rows, gpu_info, cpu_info, plots):
     parts = []
+    omp_label = IMPLS["omp"][2]
     if not gpu_rows.empty:
         g = not_warm(gpu_rows[(gpu_rows["mode"] == "latency") & gpu_rows["impl"].str.startswith("cuda")])
         parts.append(g[g["layout"] == "contig"])
@@ -169,6 +190,8 @@ def fig1(gpu_rows, cpu_rows, gpu_info, cpu_info, plots):
         c = not_warm(cpu_rows[cpu_rows["mode"] == "latency"])
         omp_threads = c[c["impl"] == "omp"]["threads"].max()  # the full-speed OpenMP point
         parts.append(c[(c["impl"] != "omp") | (c["threads"] == omp_threads)])
+        if pd.notna(omp_threads):
+            omp_label = f"CPU OpenMP ({int(omp_threads)} threads)"
     d = pd.concat(parts) if parts else pd.DataFrame()
     if d.empty:
         print("skip fig1: no latency rows")
@@ -180,7 +203,7 @@ def fig1(gpu_rows, cpu_rows, gpu_info, cpu_info, plots):
         for impl, (color, marker, label) in IMPLS.items():
             s = a[(a["impl"] == impl) & (a["batch"] == b)].sort_values("ctx")
             if not s.empty:
-                line(ax, s["ctx"], s, color, marker, label)
+                line(ax, s["ctx"], s, color, marker, omp_label if impl == "omp" else label)
         log2_axis(ax, "x", a["ctx"].unique())
         ax.set_yscale("log")
         ax.set_title(f"batch {b}")
@@ -219,7 +242,10 @@ def fig1b(cpu_rows, cpu_info, plots):
     ax.set_ylabel(f"speedup over {tmin} thread{'s' if tmin != 1 else ''}")
     ax.set_title(f"OpenMP thread scaling, context {ctx}")
     ax.legend(fontsize=7.5)
-    finish(fig, plots, "fig1b_omp_scaling.png", hw_note(cpu=cpu_info))
+    top = d[(d["ctx"] == ctx) & (d["threads"] == d["threads"].max())]
+    note = (f"{top['eff_gbps'].median():.0f} GB/s of K/V at {int(top['threads'].max())} threads; "
+            "shared node, threads not pinned")
+    finish(fig, plots, "fig1b_omp_scaling.png", hw_note(cpu=cpu_info, extra=note))
     return True
 
 
@@ -308,7 +334,7 @@ def fig2c(gpu_rows, gpu_info, plots):
         log2_axis(ax, "x", a["ctx"].unique())
         ax.set_xlabel("context length (tokens)")
         ax.set_ylabel("paged / contiguous kernel time")
-        ax.set_title(f"cost of paging, batch {batch}")
+        ax.set_title(f"paged relative to contiguous, batch {batch}")
         ax.legend(fontsize=6.5)
     if not up.empty:
         ax = axes.pop(0)
@@ -324,7 +350,8 @@ def fig2c(gpu_rows, gpu_info, plots):
         ax.set_title("per-step table upload")
         ax.legend(fontsize=7)
     finish(fig, plots, "fig2c_paging_overhead.png",
-           hw_note(gpu_info, extra="ratio of kernel times; upload = copy + sync"))
+           hw_note(gpu_info, extra="ratio of kernel times. Contiguous vs paged differs in the table lookup and in "
+                   "data order; ordered vs shuffled isolates placement. Upload = copy + sync" + floor_note(gpu_rows)))
     return True
 
 
@@ -342,8 +369,8 @@ def fig3_pages(results, plots):
         return False
     for trace in sorted({k[0] for k in runs}):
         pools = sorted({k[2] for k in runs if k[0] == trace})
-        if len(pools) > 4:
-            pools = [pools[i] for i in np.linspace(0, len(pools) - 1, 4).round().astype(int)]
+        if len(pools) > 4:  # smallest, middle, largest under the peak, and the largest
+            pools = [pools[0], pools[len(pools) // 2 - 1], pools[-2], pools[-1]]
         fig, axes = panels(len(pools), width=3.9, height=3.2)
         for ax, pool in zip(axes, pools):
             for policy, (color, label) in POLICIES.items():
@@ -356,9 +383,9 @@ def fig3_pages(results, plots):
             ax.set_title(f"pool of {pool} pages")
             ax.set_xlabel("scheduler step")
         axes[0].set_ylabel("KV pages in use")
-        axes[0].legend(fontsize=7.5, loc="lower right")
+        fig.legend(*axes[0].get_legend_handles_labels(), fontsize=7.5, loc="upper center", ncol=3)
         finish(fig, plots, f"fig3_pages_{trace}.png",
-               f"trace: {trace}   |   scheduler replay: counts do not depend on the hardware")
+               f"trace: {trace}   |   scheduler replay: counts do not depend on the hardware", top=0.9)
     return True
 
 
@@ -425,8 +452,10 @@ def fig4(gpu_rows, gpu_info, plots):
         log2_axis(ax, "x", a["ctx"].unique())
         ax.set_xlabel("context length (tokens)")
         ax.set_ylabel("split-K speed relative to cuda_opt")
-        ax.set_title(f"split-K vs one block per head (chunk {chunk})")
-        ax.legend(fontsize=7.5)
+        ax.set_yscale("log", base=2)
+        ax.yaxis.set_major_formatter(matplotlib.ticker.ScalarFormatter())
+        ax.set_title(f"split-K vs one block per head (chunk {chunk}, contiguous)")
+        pow2_ylim(ax)
     if not by_chunk.empty:
         ax = axes.pop(0)
         ctx = by_chunk["ctx"].max()
@@ -438,9 +467,12 @@ def fig4(gpu_rows, gpu_info, plots):
         log2_axis(ax, "x", a["chunk"].unique())
         ax.set_xlabel("chunk size (tokens)")
         ax.set_ylabel("split-K speed relative to cuda_opt")
-        ax.set_title(f"effect of chunk size, context {ctx}")
-        ax.legend(fontsize=7.5)
-    finish(fig, plots, "fig4_splitk.png", hw_note(gpu_info, extra="kernel time; above 1 = split-K is faster"))
+        ax.set_yscale("log", base=2)
+        ax.yaxis.set_major_formatter(matplotlib.ticker.ScalarFormatter())
+        ax.set_title(f"effect of chunk size, context {ctx}, contiguous")
+        pow2_ylim(ax)
+    fig.legend(*fig.axes[0].get_legend_handles_labels(), fontsize=7.5, loc="upper center", ncol=4)
+    finish(fig, plots, "fig4_splitk.png", top=0.9, note=hw_note(gpu_info, extra="kernel time; above 1 = split-K is faster" + floor_note(gpu_rows)))
     return True
 
 
@@ -480,14 +512,15 @@ def fig5(occ_files, occ_info, gpu_rows, gpu_info, gpu_meta, plots):
             color = IMPLS.get(kernel_impl(k), ("#999999",))[0]
             x = i + (j - 0.5) * width
             ax.bar(x, r["occ"].iloc[0] * scale, width * 0.92, color=color, hatch=hatch, edgecolor="white", linewidth=0.8)
-            ax.text(x, r["occ"].iloc[0] * scale + 1.5, f"{int(r['regs'].iloc[0])} reg", ha="center", fontsize=6.5, color=INK2)
+            ax.text(x, r["occ"].iloc[0] * scale + 1.5, f"{int(r['regs'].iloc[0])}", ha="center", fontsize=6.5, color=INK2)
     ax.set_xticks(range(len(kernels)))
     ax.set_xticklabels(kernels, rotation=20, ha="right", fontsize=7.5)
     ax.set_ylim(0, 130)
     ax.set_ylabel("theoretical occupancy (% of max warps per SM)")
-    ax.set_title("occupancy per kernel")
+    ax.set_title("occupancy per kernel (numbers: registers per thread)")
     ax.legend(handles=[matplotlib.patches.Patch(facecolor="#bbbbbb", hatch=h, edgecolor="white", label=n)
-                       for h, n in (("", "contiguous"), ("//", "paged"))], fontsize=7.5, loc="upper right", ncol=2)
+                       for h, n in (("", "contiguous"), ("//", "paged"), ("", "grey: split-K combine kernel"))],
+              fontsize=7, loc="upper right", ncol=3)
     if lat is not None and not lat.empty:
         ax = axes[1]
         ctx = lat["ctx"].max()
