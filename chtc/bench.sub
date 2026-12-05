@@ -1,6 +1,7 @@
-# Final attention benchmarks: three independent runs, one at a time, all on A100-SXM4-80GB.
-# The capability and memory limits exclude 40 GB cards and MIG slices. The CPU baseline
-# runs in the same job, so speedups compare hardware from one node.
+# Final benchmarks: three independent runs, one at a time, all on one GPU model, the NVIDIA H200.
+# A100-80GB and L40 were tried first on 12/4, but no slot would start them. Selecting the exact
+# device name also excludes the H200 NVL. The CPU baseline runs in the same job, so speedups
+# compare hardware from one node.
 universe        = container
 container_image = docker://nvidia/cuda:12.1.1-devel-ubuntu22.04
 executable      = run_job.sh
@@ -16,14 +17,18 @@ transfer_input_files    = src.tar.gz
 transfer_output_files   = out_$(Process)
 
 request_gpus   = 1
-request_cpus   = 16
-request_memory = 64GB
+request_cpus   = 8
+request_memory = 32GB
 request_disk   = 20GB
-gpus_minimum_capability = 8.0
-gpus_maximum_capability = 8.0
-gpus_minimum_memory     = 80000
+require_gpus   = (DeviceName == "NVIDIA H200") && (Capability == 9.0)
+# One host CPU model too, so the CPU baseline is never mixed across machines.
+requirements   = (TARGET.CPUModel == "INTEL(R) XEON(R) PLATINUM 8568Y+")
 +WantGPULab    = true
 +GPUJobLength  = "short"
+# Each run takes well under an hour and restarts cleanly, so it may use backfill GPUs.
++is_resumable  = true
 
+# Independent runs, one at a time. Override with: bash chtc/submit.sh bench -a NRUNS=1
+NRUNS = 3
 max_materialize = 1
-queue 3
+queue $(NRUNS)

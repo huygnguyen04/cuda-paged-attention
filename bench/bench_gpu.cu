@@ -421,7 +421,7 @@ struct GpuModel {
   double peak_gbps;
 };
 constexpr GpuModel kGpuModels[] = {
-    {"A100-SXM4-80GB", 40, 2039}, {"A100-SXM4-40GB", 40, 1555}, {"A100 80GB PCIe", 40, 1935}, {"L40", 96, 864},
+    {"A100-SXM4-80GB", 40, 2039}, {"A100-SXM4-40GB", 40, 1555}, {"A100 80GB PCIe", 40, 1935}, {"H200", 50, 4800}, {"L40", 96, 864},
     {"L40S", 96, 864},            {"H100 80GB HBM3", 50, 3350},
 };
 
@@ -520,6 +520,7 @@ int run(int argc, char** argv) {
       }
     }
     CPA_CUDA(cudaStreamDestroy(stream));
+    csv << "# loadavg_end=" << first_line("/proc/loadavg") << "\n";
     if (!csv) throw std::runtime_error("writing the CSV failed");
   }
 
