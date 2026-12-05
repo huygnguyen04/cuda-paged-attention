@@ -1,0 +1,6 @@
+# Worked example of docs/DESIGN.md section 4. Use a pool of 5 pages.
+# ids 0, 1, 2 are requests A, B, C. All arrive at step 0.
+id,arrival,prompt_len,output_len
+0,0,15,3
+1,0,33,3
+2,0,10,3
