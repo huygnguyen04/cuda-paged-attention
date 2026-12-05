@@ -69,6 +69,7 @@ class GpuExecutor : public Executor {
 
  private:
   void add_to_checksum(const StepPlan& plan);
+  void warm_up();
 
   const GpuExecutorConfig cfg_;
   const KernelKind kind_;
@@ -127,6 +128,20 @@ GpuExecutor::GpuExecutor(const GpuExecutorConfig& cfg)
   gen_ = std::make_unique<GenPlan>(cfg.heads, 2 * cfg.max_running, cfg.max_running);
   attn_ = std::make_unique<AttnPlan>(kind_, cfg.heads, cfg.max_running, max_tokens,
                                      cfg.chunk_tokens);
+  warm_up();
+}
+
+// One throwaway one-token step, so that one-time costs (module loading, first launches, JIT
+// compilation on GPUs without native code) are not charged to the first real step. Page 0 is
+// rewritten before any real request reads it, because every token a request attends over is
+// generated when it is admitted or appended.
+void GpuExecutor::warm_up() {
+  const std::vector<int> page = {0};
+  StepPlan p;
+  p.batch.push_back({0, -1, 1, &page});
+  p.gen.push_back({0, -1, 0, 1});
+  run(p);
+  checksum_ = 0;
 }
 
 StepTiming GpuExecutor::run(const StepPlan& plan) {

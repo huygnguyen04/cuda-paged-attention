@@ -7,8 +7,9 @@ ARCH     ?= -mavx2 -mfma -mf16c
 WARN     := -Wall -Wextra
 OPT      := -O3 -fopenmp $(ARCH)
 CXXFLAGS := -std=c++17 $(OPT) $(WARN) -Iinclude -MMD -MP
-# sm_80 and sm_89 native code plus PTX, which newer GPUs compile at load time.
+# Native code for sm_80, sm_89 and sm_90, plus PTX that newer GPUs compile at load time.
 GENCODE  ?= -gencode arch=compute_80,code=sm_80 -gencode arch=compute_89,code=sm_89 \
+            -gencode arch=compute_90,code=sm_90 \
             -gencode arch=compute_80,code=compute_80
 NVFLAGS  := -std=c++17 -O3 $(GENCODE) -Iinclude -MMD -MP -Xcompiler "$(OPT) -Wall"
 LDLIBS   := -lgomp
