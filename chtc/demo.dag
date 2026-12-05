@@ -1,0 +1,5 @@
+# Demo: replay a prepared trace on a GPU, then regenerate the plots in a Python container.
+# Run from the CHTC access point:  bash chtc/submit.sh demo
+JOB replay demo_gpu.sub
+JOB plots demo_plot.sub
+PARENT replay CHILD plots

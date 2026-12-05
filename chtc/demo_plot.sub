@@ -1,0 +1,20 @@
+# Demo step 2: regenerate every plot from results/ plus the demo replay, on a CPU.
+universe        = container
+container_image = docker://python:3.11-slim
+executable      = run_job.sh
+arguments       = demo_plot plot
+
+log    = logs/demo.log
+output = logs/demo_plot.out
+error  = logs/demo_plot.err
+
+should_transfer_files   = YES
+when_to_transfer_output = ON_EXIT
+transfer_input_files    = src.tar.gz, out_gpu
+transfer_output_files   = out_plot
+
+request_cpus   = 1
+request_memory = 4GB
+request_disk   = 4GB
+
+queue 1
