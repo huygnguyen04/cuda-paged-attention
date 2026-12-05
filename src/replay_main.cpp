@@ -360,7 +360,18 @@ int main(int argc, char** argv) {
           std::printf("      step %d: evict request %d: cache of %d pages, %d tokens to regenerate\n",
                       plan.step, id, cpa::pages_for(tokens), tokens);
         }
-        if (rows.size() % std::size_t(opt.log_every) == 0)
+        for (int id : plan.admitted) {
+          const cpa::Request& r = trace.requests[index_of_id[id]];
+          std::printf("      step %d: admit request %d: prompt %d tokens, output %d, %d pages\n", plan.step, id,
+                      r.prompt_len, r.output_len, cpa::pages_for(r.prompt_len + 1));
+        }
+        for (int id : plan.readmitted) {
+          const cpa::Request& r = trace.requests[index_of_id[id]];
+          const int tokens = r.prompt_len + generated[index_of_id[id]];
+          std::printf("      step %d: readmit request %d: regenerate %d tokens, %d pages\n", plan.step, id, tokens,
+                      cpa::pages_for(tokens + 1));
+        }
+        if (rows.size() % std::size_t(opt.log_every) == 0 || !plan.evicted.empty())
           std::printf("step %6d  running %4d  waiting %5d  pages %6d/%-6d %5.1f%% %9.1f MiB  "
                       "admit %3d  readmit %3d\n",
                       row.step, row.running, row.waiting, row.pages_used, pool_pages,
