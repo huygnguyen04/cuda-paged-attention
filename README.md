@@ -1,43 +1,91 @@
 # CUDA Paged Attention
 
-**ECE 759: High Performance Computing — Fall 2026**
+**Keep or Evict? CUDA Paged KV-Cache Attention under GPU Memory Pressure**
+ECE 759: High Performance Computing, Fall 2026. Team: Huy Nguyen, Tan Bui, Tuan Tai Nguyen, Tu Pham.
 
-A lightweight CUDA-based paged KV-cache attention engine for studying GPU memory management and kernel performance under realistic LLM serving workloads.
+A single-layer benchmark of LLM decode attention with a paged KV cache. Each running request adds one query token per step and attends over its cached keys and values. We compare a sequential CPU reference, an OpenMP version and three CUDA kernels; measure what paging costs against a contiguous layout; and replay request traces derived from LMSYS-Chat-1M in a fixed GPU memory pool, where two eviction policies decide which request loses its cache.
 
-## Overview
+This is a measurement tool, not a serving system: the K/V values are synthetic, there is one layer, and there is no model.
 
-Large language models (LLMs) maintain a key-value (KV) cache during inference to avoid recomputing attention over previously processed tokens. As the number of concurrent requests grows, managing this cache efficiently becomes important for GPU performance and memory utilization.
+## Results at a glance
 
-In this project, we implement a simplified paged KV-cache engine using C++ and CUDA. We focus on optimizing attention computation, evaluating the overhead of paged memory access, and studying simple eviction policies under limited GPU memory.
+Measured on an NVIDIA H200 in 4 independent jobs (GPU kernel times typically differ by under 1% between jobs; CPU times by up to 29%, on a shared host). Full tables: [docs/results_tables.md](docs/results_tables.md). Interpretation and limitations: [docs/RESULTS.md](docs/RESULTS.md).
 
-## Project Goals
+- **CPU vs GPU:** at batch 32 and 2048 tokens, one decode step takes 115 ms on one CPU core (AVX2), 12-16 ms with 8 OpenMP threads, and 0.31 ms with the optimized CUDA kernel: 40-50x faster than OpenMP.
+- **Kernel optimization:** the optimized kernel reaches 3.6-3.7 TB/s at batch 32-64, 80% of what a pure read kernel achieves and 76% of the nominal 4.8 TB/s, against 0.7-0.8 TB/s for the basic kernel.
+- **Split-K:** up to 12.8x faster for a single 8192-token request. When 32 or more equal-length requests already fill the GPU it is slower: 7-14% lower throughput on the paged layout, 15-42% on the contiguous one. With mixed LMSYS lengths it is 1.5-2.8x faster even at batch 32-64.
+- **Cost of paging:** for the basic and optimized kernels, kernel time is within about 1.5% of contiguous on equal-length batches, and shuffled (fragmented) pages cost about 1% or less. Measured alone, the per-step block-table upload takes 6-10 µs.
+- **Eviction (LMSYS trace, 128-1024 pages):** evict-largest evicts a third to half as often as evict-newest but regenerates 1.7-2.2x as many tokens.
+- **Not measured:** Nsight Compute could not run on CHTC (no access to GPU performance counters), so occupancy is theoretical.
 
-- Implement a paged KV-cache allocator with fixed-size, 16-token pages.
-- Develop CPU, OpenMP, and CUDA attention implementations.
-- Optimize paged attention using CUDA memory and parallel reduction techniques.
-- Compare contiguous and paged KV-cache performance.
-- Evaluate cache utilization and eviction policies using LMSYS-Chat-1M-derived workloads.
+## Layout
 
-## Workloads
+| Path | Contents |
+|---|---|
+| `include/` | Shared headers: constants, data generator, KV layouts, interfaces |
+| `src/` | CPU attention, CUDA kernels, allocator, scheduler, trace loader, replay driver |
+| `tests/` | `test_cpu` (host) and `test_gpu` (CUDA) correctness tests |
+| `bench/` | `bench_cpu` and `bench_gpu` |
+| `traces/` | Request traces: LMSYS lengths, synthetic, hand-worked, demo ([traces/README.md](traces/README.md)) |
+| `scripts/` | LMSYS extraction, synthetic traces, plots, result tables, system report |
+| `chtc/` | HTCondor submit files and job scripts |
+| `results/`, `plots/` | Summary CSVs from the final runs, and the figures |
+| `docs/` | [DESIGN.md](docs/DESIGN.md) (the specification), [RESULTS.md](docs/RESULTS.md), [results_tables.md](docs/results_tables.md) |
 
-We use token-length traces extracted from LMSYS-Chat-1M to simulate realistic LLM requests. Synthetic FP16 key/value tensors are generated on the GPU to benchmark attention without requiring a complete pretrained LLM.
+## Build and test
 
-## Technologies
+Needs a C++17 compiler with OpenMP and AVX2, and CUDA 12.1 or newer for the GPU parts. There is no CMake; the Makefile builds native code for sm_80, sm_89 and sm_90.
 
-- C++ / CUDA
-- OpenMP
-- Python (NumPy, Pandas, Matplotlib)
-- NVIDIA Nsight Systems / Compute
-- CMake
+```
+make            # everything (needs nvcc)
+make cpu        # host-only programs: test_cpu, bench_cpu, replay_sim
+make test       # runs test_cpu and test_gpu; exits non-zero on any failure
+```
 
-## Evaluation
+The tests compare every implementation with a float64 reference built from the exact integer data, with a tolerance of 1e-5 (about 100x finer than FP16 resolution), and check that dot products are bit-identical across implementations. They also cover the allocator, the scheduler (hand-worked traces and 3000 random traces per policy), bit-exact regeneration after eviction, and GPU vs simulated replay.
 
-We evaluate attention latency, GPU memory bandwidth, CPU-to-GPU speedup, paging overhead, and KV-cache utilization across varying request sizes and batch sizes.
+## Run
 
-## Project Status
+```
+build/replay --trace traces/demo.csv --policy newest --pool-pages 60 --log-every 25
+build/replay_sim --trace traces/lmsys_500.csv --rate 0.25 --policy largest --pool-pages 512 --executor sim
+build/bench_gpu --mode all --trace traces/lmsys_500.csv --csv out.csv --occupancy-csv occ.csv
+build/bench_cpu --mode all --threads 8 --csv cpu.csv
+```
 
-Under development.
+Every program prints its options with `--help`; [DESIGN.md](docs/DESIGN.md) section 7 lists them. Plots and tables come from the CSVs in `results/`:
 
-## Team
+```
+python scripts/plot_results.py --results results --plots plots
+python scripts/summarize_results.py --results results --out docs/results_tables.md
+```
 
-ECE 759 Final Project — Fall 2026.
+(`pip install numpy pandas matplotlib` first; the AP's Python has none of them.)
+
+## CHTC
+
+All builds, tests and benchmarks run in HTCondor jobs in the `nvidia/cuda:12.1.1-devel-ubuntu22.04` container. From the access point, in this source tree:
+
+```
+bash chtc/submit.sh test     # build and run all tests on a GPU
+bash chtc/submit.sh bench    # final benchmarks: 3 runs on H200, plus the eviction replay sweep
+bash chtc/submit.sh demo     # the demo (below)
+```
+
+`submit.sh` copies the tree into `~/cpa-jobs/<experiment>-<date>/` and submits from there, because CHTC only accepts submissions from `/home`. Outputs come back to that directory as `out_<n>/`. Copy the summary CSVs into `results/` (and one job's `steps/` into `results/steps/`) before plotting.
+
+## Demo
+
+```
+bash chtc/submit.sh demo
+```
+
+A two-step HTCondor DAG. On a GPU, it replays `traces/demo.csv` (24 requests) in a 60-page (15 MiB) pool under both policies, printing every admission, eviction and readmission with pool use. Then, in a `python:3.11-slim` container, it redraws every figure from `results/` plus the demo replay. The log is `out_gpu/run.log` and the figures are in `out_plot/plots/`.
+
+## Data
+
+`traces/lmsys_500.csv` holds token lengths only (no text, IDs or model names) for 500 conversations sampled with seed 759 from one shard of [LMSYS-Chat-1M](https://huggingface.co/datasets/lmsys/lmsys-chat-1m), tokenized with GPT-2 (`tiktoken`). The dataset's license does not allow redistribution, so the parquet file is not in this repository; `scripts/extract_lmsys_lengths.py` regenerates the CSV from a local copy.
+
+## Acknowledgements
+
+vLLM's PagedAttention (SOSP 2023) motivated the design; all code here is our own.
