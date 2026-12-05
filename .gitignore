@@ -1,0 +1,23 @@
+# Build output
+build/
+*.o
+*.exe
+*.obj
+
+# Job output (lives in ~/cpa-jobs on CHTC, never in the repo)
+logs/
+!results/logs/
+out_*/
+*.tar.gz
+
+# Dataset: the LMSYS-Chat-1M license forbids redistribution
+data/
+*.parquet
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Agent notes kept on CHTC only
+CLAUDE.md
