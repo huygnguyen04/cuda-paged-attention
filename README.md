@@ -18,6 +18,15 @@ Measured on an NVIDIA H200 in 4 independent jobs (GPU kernel times typically dif
 - **Eviction (LMSYS trace, 128-1024 pages):** evict-largest evicts a third to half as often as evict-newest but regenerates 1.7-2.2x as many tokens.
 - **Not measured:** Nsight Compute could not run on CHTC (no access to GPU performance counters), so occupancy is theoretical.
 
+## Stretch work
+
+Done after the baseline (tag `v1.1`), on the `stretch` branch, and written up separately in [docs/STRETCH.md](docs/STRETCH.md). The baseline results above are unchanged.
+
+- **Split-K occupancy test (H200):** with every kernel capped at 56 registers, both layouts fit 9 split-K blocks per SM. Split-K's paged advantage then shrinks from a median time ratio of 0.905 to 0.989. So most of it is consistent with an occupancy effect, though the cap also changes code generation.
+- **Seven victim rules, 10 arrival seeds, three load levels (simulation):** evict-smallest regenerates the fewest tokens in every setting that evicts, at the cost of evicting some requests many more times.
+- **Admission watermark (simulation):** keeping 1% of the pool free when admitting, as vLLM does, cuts regenerated tokens by 15-48% for at most 0.9% more steps.
+- **Also:** regeneration priced as prefill, 20 independent LMSYS samples, a 5,000-conversation length trace, and page-size waste in closed form.
+
 ## Layout
 
 | Path | Contents |
@@ -29,8 +38,8 @@ Measured on an NVIDIA H200 in 4 independent jobs (GPU kernel times typically dif
 | `traces/` | Request traces: LMSYS lengths, synthetic, hand-worked, demo ([traces/README.md](traces/README.md)) |
 | `scripts/` | LMSYS extraction, synthetic traces, plots, result tables, system report |
 | `chtc/` | HTCondor submit files and job scripts |
-| `results/`, `plots/` | Summary CSVs from the final runs, and the figures |
-| `docs/` | [DESIGN.md](docs/DESIGN.md) (the specification), [RESULTS.md](docs/RESULTS.md), [results_tables.md](docs/results_tables.md) |
+| `results/`, `plots/` | Summary CSVs from the final runs, and the figures; stretch results in `results/stretch/` and `plots/stretch/` |
+| `docs/` | [DESIGN.md](docs/DESIGN.md) (the specification), [RESULTS.md](docs/RESULTS.md), [results_tables.md](docs/results_tables.md), [STRETCH.md](docs/STRETCH.md) (stretch work) |
 
 ## Build and test
 
@@ -70,6 +79,9 @@ All builds, tests and benchmarks run in HTCondor jobs in the `nvidia/cuda:12.1.1
 bash chtc/submit.sh test     # build and run all tests on a GPU
 bash chtc/submit.sh bench    # final benchmarks on H200 (3 runs by default, NRUNS; the results use 4), plus the eviction replay sweep
 bash chtc/submit.sh demo     # the demo (below)
+bash chtc/submit.sh stretch_splitk   # stretch: split-K with a 64-register cap, plus an out-of-sample grid
+bash chtc/submit.sh stretch_regcap   # stretch: 56- and 48-register caps
+bash chtc/submit.sh stretch_sweep    # stretch: victim-rule and watermark sweep (CPU only)
 ```
 
 `submit.sh` copies the tree into `~/cpa-jobs/<experiment>-<date>/` and submits from there, because CHTC only accepts submissions from `/home`. Outputs come back to that directory as `out_<n>/`. Copy the summary CSVs into `results/` (and one job's `steps/` into `results/steps/`) before plotting.
