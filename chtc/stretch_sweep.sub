@@ -1,0 +1,25 @@
+# Stretch goals 1 and 2: victim-rule study and admission watermark, simulation only.
+# CPU only: replay_sim needs g++ and no GPU. The results do not depend on the machine
+# (every count is deterministic), so the CPU model is not pinned.
+universe        = container
+container_image = docker://nvidia/cuda:12.1.1-devel-ubuntu22.04
+executable      = run_job.sh
+arguments       = stretch_sweep $(Process)
+
+log    = logs/stretch_sweep_$(Cluster).log
+output = logs/stretch_sweep_$(Cluster)_$(Process).out
+error  = logs/stretch_sweep_$(Cluster)_$(Process).err
+
+should_transfer_files   = YES
+when_to_transfer_output = ON_EXIT
+transfer_input_files    = src.tar.gz
+transfer_output_files   = out_$(Process)
+
+# make cpu compiles with -mavx2 -mfma -mf16c (Makefile ARCH), so the node must have AVX2.
+requirements   = (has_avx2 == true)
+
+request_cpus   = 8
+request_memory = 8GB
+request_disk   = 8GB
+
+queue 1
