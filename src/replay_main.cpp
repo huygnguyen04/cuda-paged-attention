@@ -41,10 +41,17 @@ struct UsageError : std::runtime_error {
 const char* kHelp =
     "replay: replay a request trace through the paged KV-cache scheduler\n"
     "\n"
-    "usage: replay --trace F --policy newest|largest --pool-pages N [options]\n"
+    "usage: replay --trace F --policy P --pool-pages N [options]\n"
     "\n"
     "  --trace F             trace CSV (id,prompt_len,output_len[,arrival])\n"
-    "  --policy P            eviction victim: newest (latest admission) or largest (most pages)\n"
+    "  --policy P            eviction victim rule:\n"
+    "                          newest    latest admission\n"
+    "                          largest   most pages (newest on ties)\n"
+    "                          oldest    earliest admission\n"
+    "                          smallest  fewest pages (newest on ties)\n"
+    "                          random    seeded hash of (policy seed, step, evictions so far)\n"
+    "                          maxrem    oracle bound: most output tokens left (newest on ties)\n"
+    "                          minrem    oracle bound: fewest output tokens left (newest on ties)\n"
     "  --pool-pages N        pages in the pool; 0 = enough for every request at once\n"
     "  --executor gpu|sim    gpu runs attention (default); sim only runs the scheduler\n"
     "  --kernel K            basic | opt | splitk (default splitk), gpu executor only\n"
@@ -53,27 +60,32 @@ const char* kHelp =
     "  --max-running N       cap on the batch size, default 256\n"
     "  --placement P         ordered (default) or shuffled page ids\n"
     "  --evict-on-admit      let the queue head evict later arrivals (ablation)\n"
+    "  --watermark F         admit a waiting request only if F * pool pages (rounded up) stay\n"
+    "                        free after it, 0 <= F < 1 (default 0); growth ignores it\n"
     "  --rate R              Poisson arrivals, R requests per step; replaces trace arrivals\n"
     "                        and is required if the trace has no arrival column\n"
     "  --arrival-seed S      seed for the arrivals (default 1)\n"
     "  --data-seed S         seed for the synthetic Q/K/V values (default 1)\n"
     "  --page-seed S         seed for shuffled page placement (default 1)\n"
+    "  --policy-seed S       seed for --policy random (default 1); separate from --page-seed\n"
     "  --fit-pages N         drop requests needing more than N pages (default: the pool size)\n"
     "  --steps-csv F         write one row per step to F\n"
+    "  --requests-csv F      write one row per request to F (admission, finish, evictions)\n"
     "  --summary-csv F       append one summary row to F\n"
     "  --log-every N         print a readable line every N steps and for every eviction\n"
     "  --checksum            compute an output checksum (gpu executor copies outputs back)\n";
 
 struct Options {
   std::string trace, policy, executor = "gpu", kernel = "splitk", placement = "ordered";
-  std::string steps_csv, summary_csv;
+  std::string steps_csv, summary_csv, requests_csv;
   int pool_pages = -1;  // -1: not given
   int chunk = 128, heads = cpa::kDefaultHeads, max_running = 256;
   int fit_pages = -1;   // -1: not given
   int log_every = 0;
   bool evict_on_admit = false, checksum = false, rate_set = false;
-  double rate = 0;
-  std::uint64_t arrival_seed = 1, data_seed = 1, page_seed = 1;
+  double rate = 0, watermark = 0;
+  std::uint64_t arrival_seed = 1, data_seed = 1, page_seed = 1, policy_seed = 1;
+  cpa::Policy policy_kind = cpa::Policy::EvictNewest;  // parsed from `policy`
 };
 
 int parse_int(const std::string& opt, const std::string& v, int min_value) {
@@ -125,15 +137,25 @@ bool parse_args(int argc, char** argv, Options& o) {
     else if (a == "--arrival-seed") o.arrival_seed = parse_u64(a, value());
     else if (a == "--data-seed") o.data_seed = parse_u64(a, value());
     else if (a == "--page-seed") o.page_seed = parse_u64(a, value());
+    else if (a == "--policy-seed") o.policy_seed = parse_u64(a, value());
+    else if (a == "--watermark") {
+      const std::string v = value();
+      char* end = nullptr;
+      o.watermark = std::strtod(v.c_str(), &end);
+      if (v.empty() || *end != '\0' || !(o.watermark >= 0.0 && o.watermark < 1.0))
+        throw UsageError("--watermark needs a number with 0 <= F < 1, got '" + v + "'");
+    }
     else if (a == "--fit-pages") o.fit_pages = parse_int(a, value(), 1);
     else if (a == "--steps-csv") o.steps_csv = value();
+    else if (a == "--requests-csv") o.requests_csv = value();
     else if (a == "--summary-csv") o.summary_csv = value();
     else if (a == "--log-every") o.log_every = parse_int(a, value(), 1);
     else if (a == "--checksum") o.checksum = true;
     else throw UsageError("unknown option '" + a + "'");
   }
   if (o.trace.empty()) throw UsageError("--trace is required");
-  if (o.policy != "newest" && o.policy != "largest") throw UsageError("--policy must be newest or largest");
+  if (!cpa::parse_policy(o.policy, o.policy_kind))
+    throw UsageError("--policy must be newest, largest, oldest, smallest, random, maxrem or minrem");
   if (o.pool_pages < 0) throw UsageError("--pool-pages is required (0 means unlimited)");
   if (o.executor != "gpu" && o.executor != "sim") throw UsageError("--executor must be gpu or sim");
   if (o.kernel != "basic" && o.kernel != "opt" && o.kernel != "splitk")
@@ -224,6 +246,19 @@ void write_steps(std::ostream& out, const std::vector<StepRow>& rows) {
   }
 }
 
+// One row per request, in trace order. latency_steps = finish_step - arrival + 1.
+void write_requests(std::ostream& out, const cpa::Trace& trace, const std::vector<cpa::RequestStats>& stats) {
+  out << "id,arrival,prompt_len,output_len,first_admit_step,finish_step,latency_steps,evictions,"
+         "regen_tokens\n";
+  for (std::size_t i = 0; i < trace.requests.size(); ++i) {
+    const cpa::Request& r = trace.requests[i];
+    const cpa::RequestStats& st = stats[i];
+    out << r.id << ',' << r.arrival << ',' << r.prompt_len << ',' << r.output_len << ',' << st.first_admit_step
+        << ',' << st.finish_step << ',' << st.finish_step - r.arrival + 1 << ',' << st.evictions << ','
+        << st.regen_tokens << '\n';
+  }
+}
+
 constexpr double kMiB = 1048576.0;
 
 }  // namespace
@@ -246,7 +281,10 @@ int main(int argc, char** argv) {
     if (opt.rate_set) cpa::assign_arrivals(trace, opt.rate, opt.arrival_seed);
     else if (!trace.has_arrivals)
       throw UsageError("the trace has no arrival column, so --rate is required");
-    const int fit = opt.fit_pages > 0 ? opt.fit_pages : (opt.pool_pages > 0 ? opt.pool_pages : INT_MAX);
+    int fit = opt.fit_pages > 0 ? opt.fit_pages : (opt.pool_pages > 0 ? opt.pool_pages : INT_MAX);
+    // The request filter does not depend on the watermark, so every watermark in a sweep replays the
+    // same requests as F = 0. A pool too small for its largest request plus the watermark is refused
+    // by the scheduler instead.
     const int rejected = cpa::drop_oversized(trace, fit);
     if (trace.requests.empty())
       throw std::runtime_error("every request needs more than " + std::to_string(fit) + " pages");
@@ -261,13 +299,17 @@ int main(int argc, char** argv) {
     if (pool_pages == 0) {
       if (all_at_once > INT_MAX) throw std::runtime_error("an unlimited pool would need too many pages");
       pool_pages = int(all_at_once);
+      // With a watermark, an unlimited pool is the smallest one that still leaves room for it.
+      while (pool_pages - cpa::watermark_pages(opt.watermark, pool_pages) < all_at_once) ++pool_pages;
     }
 
     // ---- scheduler and executor ----
     cpa::SchedulerConfig sc;
     sc.pool_pages = pool_pages;
     sc.max_running = opt.max_running;
-    sc.policy = opt.policy == "newest" ? cpa::Policy::EvictNewest : cpa::Policy::EvictLargest;
+    sc.policy = opt.policy_kind;
+    sc.watermark = opt.watermark;
+    sc.policy_seed = opt.policy_seed;
     sc.evict_on_admit = opt.evict_on_admit;
     sc.placement = opt.placement == "ordered" ? cpa::Placement::Ordered : cpa::Placement::Shuffled;
     sc.seed = opt.page_seed;
@@ -291,11 +333,15 @@ int main(int argc, char** argv) {
     const std::string gpu_name = one_line(exec->device_name());
 
     // Open the outputs now so a bad path fails before the replay, not after it.
-    std::ofstream steps_out, summary_out;
+    std::ofstream steps_out, summary_out, requests_out;
     bool summary_is_new = false;
     if (!opt.steps_csv.empty()) {
       steps_out.open(opt.steps_csv, std::ios::trunc);
       if (!steps_out) throw std::runtime_error("cannot write '" + opt.steps_csv + "'");
+    }
+    if (!opt.requests_csv.empty()) {
+      requests_out.open(opt.requests_csv, std::ios::trunc);
+      if (!requests_out) throw std::runtime_error("cannot write '" + opt.requests_csv + "'");
     }
     if (!opt.summary_csv.empty()) {
       std::ifstream probe(opt.summary_csv, std::ios::binary | std::ios::ate);
@@ -312,6 +358,9 @@ int main(int argc, char** argv) {
       std::printf("pool: %d pages of %.2f MiB = %.1f MiB | policy %s%s | placement %s | max running %d\n",
                   pool_pages, page_mib, pool_pages * page_mib, opt.policy.c_str(),
                   opt.evict_on_admit ? " + evict-on-admit" : "", opt.placement.c_str(), opt.max_running);
+      if (opt.watermark > 0)
+        std::printf("admission watermark: %g of the pool = %d pages\n", opt.watermark,
+                    cpa::watermark_pages(opt.watermark, pool_pages));
       std::printf("executor: %s\n\n", exec->describe().c_str());
     }
 
@@ -413,6 +462,9 @@ int main(int argc, char** argv) {
     const int p95_latency = latency[std::size_t((95LL * num_requests + 99) / 100 - 1)];
     const int steps = int(rows.size());
     const double mean_pages = sum_pages / steps;
+    int max_evictions_per_request = 0;
+    for (const cpa::RequestStats& st : sched.stats())
+      max_evictions_per_request = std::max(max_evictions_per_request, st.evictions);
 
     std::string args;
     for (int i = 1; i < argc; ++i) args += (i > 1 ? " " : "") + std::string(argv[i]);
@@ -422,6 +474,10 @@ int main(int argc, char** argv) {
       write_metadata(steps_out, gpu_name, opt.data_seed, args);
       write_steps(steps_out, rows);
     }
+    if (requests_out.is_open()) {
+      write_metadata(requests_out, gpu_name, opt.data_seed, args);
+      write_requests(requests_out, trace, sched.stats());
+    }
     if (summary_out.is_open()) {
       if (summary_is_new) {
         write_metadata(summary_out, gpu_name, opt.data_seed, args);
@@ -429,12 +485,12 @@ int main(int argc, char** argv) {
                        "rate,arrival_seed,gpu,job,requests,rejected,steps,last_step,admissions,evictions,"
                        "prefill_tokens,regen_tokens,generated_tokens,peak_pages,mean_pages,peak_running,"
                        "mean_latency_steps,p95_latency_steps,sched_ms,upload_ms,gen_ms,attn_ms,wall_ms,"
-                       "checksum\n";
+                       "checksum,watermark,policy_seed,max_evictions_per_request\n";
       }
       char buf[1024];
       std::snprintf(buf, sizeof buf,
                     "%s,%s,%d,%d,%s,%s,%s,%d,%d,%g,%llu,%s,%s,%d,%d,%d,%d,%lld,%lld,%lld,%lld,%lld,%d,"
-                    "%.3f,%d,%.3f,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%llu\n",
+                    "%.3f,%d,%.3f,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%llu,%g,%llu,%d\n",
                     one_line(trace.name).c_str(), opt.policy.c_str(), opt.evict_on_admit ? 1 : 0,
                     opt.pool_pages /* 0 when unlimited */, opt.placement.c_str(), opt.executor.c_str(),
                     opt.executor == "sim" ? "none" : opt.kernel.c_str(), opt.heads, opt.max_running,
@@ -443,12 +499,17 @@ int main(int argc, char** argv) {
                     env_or_none("CPA_JOB").c_str(), num_requests, rejected, steps, last_step, admissions,
                     evictions, prefill, regen, appended, peak_pages, mean_pages, peak_running,
                     mean_latency, p95_latency, sched_us / 1000.0, upload_us / 1000.0, gen_us / 1000.0,
-                    attn_us / 1000.0, wall_ms, (unsigned long long)checksum);
+                    attn_us / 1000.0, wall_ms, (unsigned long long)checksum, opt.watermark,
+                    // the seed only matters for the random rule; 0 elsewhere, like arrival_seed
+                    (unsigned long long)(opt.policy_kind == cpa::Policy::EvictRandom ? opt.policy_seed : 0),
+                    max_evictions_per_request);
       summary_out << buf;
     }
     if (steps_out.is_open()) steps_out.flush();
     if (summary_out.is_open()) summary_out.flush();
-    if ((steps_out.is_open() && !steps_out) || (summary_out.is_open() && !summary_out))
+    if (requests_out.is_open()) requests_out.flush();
+    if ((steps_out.is_open() && !steps_out) || (summary_out.is_open() && !summary_out) ||
+        (requests_out.is_open() && !requests_out))
       throw std::runtime_error("writing a CSV file failed");
 
     std::printf("\nfinished %d requests in %d steps (last step %d); %d rejected as too large\n", num_requests,

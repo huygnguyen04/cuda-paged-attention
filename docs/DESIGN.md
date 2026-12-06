@@ -61,17 +61,30 @@ Each step does the following, in this order:
 
 1. **Arrive.** Requests with `arrival <= step` join the waiting queue, ordered by (arrival, id). If nothing is running or waiting, the step counter jumps to the next arrival.
 2. **Grow.** In admission order, every running request needs room for one more token. It needs a new page when `cached % 16 == 0`. If no page is free, evict one victim at a time until one is. The requester itself may be the victim; it then leaves the batch. A victim that already grew in this step gives that page back too.
-3. **Admit.** Skipped if step 2 evicted anything. Take the head of the waiting queue while `running < max_running` and `ceil((len + 1) / 16)` pages are free, where `len = prompt + generated`. Stop at the first request that does not fit; do not skip ahead.
+3. **Admit.** Skipped if step 2 evicted anything. Take the head of the waiting queue while `running < max_running` and `free - ceil((len + 1) / 16) >= W` pages, where `len = prompt + generated` and `W` is the admission watermark (below, 0 by default). Stop at the first request that does not fit; do not skip ahead.
 4. **Run.** Write KV for admitted requests, tokens `[0, len)`, and the new token for every batched request. Then run attention over `len + 1` tokens for the whole batch.
 5. **Retire.** Every batched request has now generated one more token. Those that reached `output_len` finish and free their pages.
 
 Counts are reported after step 4 and before step 5.
 
-**Victims.** `EvictNewest` picks the request with the latest admission; readmission renews it. `EvictLargest` picks the request holding the most pages, and the newest among ties.
+**Victims.** `--policy` selects the rule. A victim is chosen among the running requests (the requester included); readmission renews a request's admission order. `pages` is the number of pages held now, `remaining = output_len - generated` at the start of the step. "Newest on ties" means the latest admission; admission order is unique, so every rule is a strict order except `random`.
+
+| `--policy` | Victim |
+|---|---|
+| `newest` | latest admission (default) |
+| `largest` | most pages, newest on ties |
+| `oldest` | earliest admission |
+| `smallest` | fewest pages, newest on ties |
+| `random` | candidate number `mix64(mix64(mix64(S) + step) + E) mod C`, counting candidates in admission order, where `S` is `--policy-seed`, `step` is the step being planned, `E` the evictions made so far in the run (all steps) and `C` the number of candidates. `mix64` is from `include/kvgen.h`. |
+| `maxrem`, `minrem` | oracle bounds: most / least remaining output tokens, newest on ties. They read the true `output_len`, which a real server does not know. |
+
+`--policy-seed` (default 1) is separate from `--page-seed`, so changing page placement never changes the schedule.
+
+**Admission watermark (`--watermark F`, default 0).** `W = ceil(F * pool_pages)` (computed as `ceil(F * pool - 1e-9)` so that `0.07 * 100` gives 7, not 8). A waiting request is admitted only if `free_pages - pages_needed >= W`, the same check as vLLM v0.6 `BlockSpaceManager` (default watermark 0.01 of all blocks, tested at allocation), except that vLLM rounds `F * pool` down and this code rounds it up (at `F = 0.01` and 512 pages, W = 6 here and 5 in vLLM). The request filter (`--fit-pages`) ignores the watermark, so a watermark sweep replays the same requests at every `F`; a pool that cannot hold its largest request plus `W` is refused. Growth of running requests ignores it, and with `evict_on_admit` the head must free `pages_needed + W`. `F` must satisfy `0 <= F < 1`; `F = 0` is exactly the behaviour without the option.
 
 **What eviction costs.** All of the victim's pages are freed. It keeps its generated-token count and returns to the waiting queue at its (arrival, id) position. On readmission all `len` tokens are written again and counted in `regen_tokens`. Tokens written on a first admission are `prefill_tokens`.
 
-**Termination.** The scheduler refuses a trace containing a request that cannot fit alone (`ceil((prompt + output) / 16) > pool`). The replay program removes such requests first with `drop_oversized`, using `--fit-pages`, the smallest pool of a sweep, so every pool size replays the same requests. The number removed is reported as `rejected`. Eviction completes before the run phase, so at least one request advances in every step with work pending, and generated tokens are never lost. The replay therefore always ends. A single request can still be evicted many times.
+**Termination.** The scheduler refuses a trace containing a request that cannot fit alone (`ceil((prompt + output) / 16) + W > pool`). The replay program removes such requests first with `drop_oversized`, using `--fit-pages`, the smallest pool of a sweep, so every pool size replays the same requests. The filter ignores the watermark, so every `F` replays the same requests; with `W > 0`, a request needing more than `pool - W` pages makes the scheduler refuse the run rather than being dropped. For a watermark sweep, choose `--fit-pages` no larger than `pool - ceil(F * pool)` for the smallest pool and largest `F`; larger pools then admit every remaining request, because `pool - ceil(F * pool)` does not shrink as the pool grows. An unlimited pool (`--pool-pages 0`) is enlarged until it also leaves room for `W`. The number removed is reported as `rejected`. Eviction completes before the run phase, so at least one request advances in every step with work pending, and generated tokens are never lost. The replay therefore always ends. A single request can still be evicted many times.
 
 **Eviction at admission (`evict_on_admit`, default off).** Suppose step 2 evicted nothing, `running < max_running`, and the queue head H needs more pages than are free. Let C be the running requests whose (arrival, id) is greater than H's. If the free pages plus all pages held by C cover the need, evict from C by the policy, one at a time, until H fits; then admit H and stop admitting for this step. Otherwise evict nothing. Victims leave the batch and give back any page grown in this step. It never evicts to free a `max_running` place. Letting H evict anyone can livelock, with two requests evicting each other for ever. This is an ablation, not the default. In practice it only changes evict-largest: in 3,000 random traces and every committed sweep, evict-newest gave identical schedules with it on and off. The likely reason is that under first-come-first-served admission with evict-newest, the queue head arrived later than every running request, so C is empty (inferred from those runs, not proven).
 
@@ -147,10 +160,16 @@ Metadata keys: `gpu, driver, cuda, gpu_l2_bytes, gpu_peak_gbps, gpu_sms, cpu, cp
 **Replay, per step** (`replay --steps-csv`):
 `step,running,waiting,pages_used,pages_free,admitted,readmitted,evicted,prefill_tokens,regen_tokens,appended_tokens,sched_us,upload_us,gen_us,attn_us`
 
+**Replay, per request** (`replay --requests-csv`, rows in trace order):
+`id,arrival,prompt_len,output_len,first_admit_step,finish_step,latency_steps,evictions,regen_tokens`
+
+`latency_steps = finish_step - arrival + 1`. `regen_tokens` is the request's share of the total.
+
 **Replay, summary** (`replay --summary-csv`, one row appended per run):
-`trace,policy,evict_on_admit,pool_pages,placement,executor,kernel,heads,max_running,rate,arrival_seed,gpu,job,requests,rejected,steps,last_step,admissions,evictions,prefill_tokens,regen_tokens,generated_tokens,peak_pages,mean_pages,peak_running,mean_latency_steps,p95_latency_steps,sched_ms,upload_ms,gen_ms,attn_ms,wall_ms,checksum`
+`trace,policy,evict_on_admit,pool_pages,placement,executor,kernel,heads,max_running,rate,arrival_seed,gpu,job,requests,rejected,steps,last_step,admissions,evictions,prefill_tokens,regen_tokens,generated_tokens,peak_pages,mean_pages,peak_running,mean_latency_steps,p95_latency_steps,sched_ms,upload_ms,gen_ms,attn_ms,wall_ms,checksum,watermark,policy_seed,max_evictions_per_request`
 - `steps` counts executed steps (rows of the steps CSV). `last_step` is the final step number, which is larger if the counter ever jumped.
 - `admissions` counts first admissions and readmissions. Latency is `finish_step - arrival + 1`.
+- The last three columns were appended later, so a file started by an older build has no such columns; do not append new rows to it. `policy_seed` is 0 unless `policy=random`. `max_evictions_per_request` is the largest eviction count of any one request.
 - `pool_pages` is 0 for an unlimited pool, as on the command line; `peak_pages` shows what it used.
 - `wall_ms` is host time for the whole loop, without the checksum copies (`checksum_us`) and without the time spent printing the `--log-every` lines. Regeneration time (`gen_ms`) is the cost of writing synthetic data, not of real prefill.
 
@@ -167,10 +186,11 @@ Metadata keys: `gpu, driver, cuda, gpu_l2_bytes, gpu_peak_gbps, gpu_sms, cpu, cp
 **Command lines** (all programs accept `--help`; lists are comma-separated):
 
 ```
-replay     --trace F --policy newest|largest --pool-pages N [--executor gpu|sim] [--kernel basic|opt|splitk]
-           [--chunk 128] [--heads 32] [--max-running 256] [--placement ordered|shuffled] [--evict-on-admit]
-           [--rate R] [--arrival-seed S] [--data-seed S] [--page-seed S] [--fit-pages N]
-           [--steps-csv F] [--summary-csv F] [--log-every N] [--checksum]
+replay     --trace F --policy newest|largest|oldest|smallest|random|maxrem|minrem --pool-pages N
+           [--executor gpu|sim] [--kernel basic|opt|splitk]
+           [--chunk 128] [--heads 32] [--max-running 256] [--placement ordered|shuffled] [--evict-on-admit] [--watermark F]
+           [--rate R] [--arrival-seed S] [--data-seed S] [--page-seed S] [--policy-seed S]
+           [--fit-pages N] [--steps-csv F] [--requests-csv F] [--summary-csv F] [--log-every N] [--checksum]
 bench_gpu  --mode latency|layout|splitk|mixed|floor|upload|occupancy|all --csv F [--occupancy-csv F]
            [--heads 32] [--batches 1,8,32,64] [--ctx 128,256,512,1024,2048] [--chunks 64,128,256,512]
            [--trace F] [--reps 20] [--seed S] [--l2-mib N] [--peak-gbps X] [--quick]

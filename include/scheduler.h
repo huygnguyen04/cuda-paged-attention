@@ -4,6 +4,7 @@
 #pragma once
 #include <cstdint>
 #include <deque>
+#include <string>
 #include <vector>
 
 #include "kv_layout.h"
@@ -12,7 +13,24 @@
 
 namespace cpa {
 
-enum class Policy { EvictNewest, EvictLargest };
+// Victim rules, see docs/DESIGN.md section 4. EvictMaxRemaining and EvictMinRemaining read
+// the true output length, so they are oracle bounds and not policies a server could run.
+enum class Policy {
+  EvictNewest,        // latest admission
+  EvictLargest,       // most pages, newest on ties
+  EvictOldest,        // earliest admission
+  EvictSmallest,      // fewest pages, newest on ties
+  EvictRandom,        // seeded hash of (policy_seed, step, evictions so far)
+  EvictMaxRemaining,  // oracle: most output tokens still to generate, newest on ties
+  EvictMinRemaining   // oracle: fewest output tokens still to generate, newest on ties
+};
+
+// Command-line names: newest, largest, oldest, smallest, random, maxrem, minrem.
+const char* policy_name(Policy p);
+bool parse_policy(const std::string& name, Policy& out);  // false if the name is unknown
+
+// W = ceil(fraction * pool_pages), the number of pages a new admission must leave free.
+int watermark_pages(double fraction, int pool_pages);
 
 struct SchedulerConfig {
   int pool_pages = 0;
@@ -21,6 +39,10 @@ struct SchedulerConfig {
   bool evict_on_admit = false; // ablation, see docs/DESIGN.md
   Placement placement = Placement::Ordered;
   std::uint64_t seed = 1;      // page shuffling only
+  // Admission watermark, 0 <= watermark < 1. A waiting request is admitted only if
+  // free_pages - pages_needed >= watermark_pages(watermark, pool_pages). Growth ignores it.
+  double watermark = 0.0;
+  std::uint64_t policy_seed = 1;  // EvictRandom only; independent of the page shuffling seed
 };
 
 // One running request in the current step's batch. The batch index is its slot.
@@ -77,7 +99,9 @@ class Scheduler {
     bool resident = false;
     std::vector<int> pages;
   };
-  int choose_victim() const;                       // index into running_, or -1
+  // Index into running_ of the request to evict, or -1 if none qualifies. Only requests
+  // with a trace index above min_req are candidates (-1: every running request).
+  int pick_victim(int min_req) const;
   void evict(int running_index);
   bool grow_running();                             // returns true if anything was evicted
   void admit_waiting();
@@ -94,6 +118,8 @@ class Scheduler {
   int step_ = 0;
   int finished_ = 0;
   long long admit_counter_ = 0;
+  long long evict_counter_ = 0;                    // evictions so far, feeds EvictRandom
+  int watermark_ = 0;                              // pages, from cfg_.watermark
   bool in_step_ = false;
   StepPlan plan_;
 };
