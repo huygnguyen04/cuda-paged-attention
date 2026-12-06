@@ -8,6 +8,7 @@ from `replay --rate`.
 | File | Requests | Made by | Purpose |
 |---|---|---|---|
 | `lmsys_500.csv` | 500 | `scripts/extract_lmsys_lengths.py` | Real length distribution from LMSYS-Chat-1M |
+| `lmsys_5000.csv` | 5000 | `scripts/extract_lmsys_lengths.py -n 5000 --seed 760` | Larger LMSYS sample for the stretch studies |
 | `synthetic_uniform.csv` | 200 | `scripts/make_synthetic_traces.py` | Similar-sized requests (about 256 prompt, 128 output), Poisson arrivals at 0.5 per step |
 | `synthetic_mixed.csv` | 200 | `scripts/make_synthetic_traces.py` | 85% short, 15% long (800-1500 prompt, 300-500 output), arrivals at 0.4 per step |
 | `demo.csv` | 24 | `scripts/make_synthetic_traces.py` | Small trace for the live demo, runs in about 300 steps |
@@ -29,10 +30,12 @@ Evict-largest regenerates more tokens on the mixed trace because it throws away 
 
 ## LMSYS-Chat-1M lengths
 
-`lmsys_500.csv` holds token counts only, with no text, conversation IDs or model names. The
+`lmsys_500.csv` and `lmsys_5000.csv` hold token counts only, with no text, conversation IDs or model names. The
 dataset's license does not allow redistribution, so the parquet source stays out of the repository.
 The header records the source shard (`train-00000-of-00006`), tokenizer (`tiktoken:gpt2`), seed
-(759), context cap (2048) and how many conversations were skipped or capped. From the script's
+(759 and 760 respectively), context cap (2048) and how many conversations were skipped or capped
+(15 and 13 for `lmsys_500.csv`, 81 and 161 for `lmsys_5000.csv`). The two files use different seeds, so
+neither is a subset of the other. From the script's
 docstring:
 
 - `prompt_len` is the tokens of every message before the final assistant reply.
@@ -50,4 +53,5 @@ docstring:
 ```
 python scripts/make_synthetic_traces.py        # seeded, gives the same files every time
 python scripts/extract_lmsys_lengths.py <parquet files>   # needs the local dataset
+python scripts/extract_lmsys_lengths.py -n 5000 --seed 760 -o traces/lmsys_5000.csv <parquet files>
 ```
