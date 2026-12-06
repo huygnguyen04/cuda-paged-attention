@@ -52,7 +52,7 @@ const char* kHelp =
     "  --heads N             attention heads, default 32\n"
     "  --max-running N       cap on the batch size, default 256\n"
     "  --placement P         ordered (default) or shuffled page ids\n"
-    "  --evict-on-admit      let the queue head evict later arrivals (ablation, may livelock)\n"
+    "  --evict-on-admit      let the queue head evict later arrivals (ablation)\n"
     "  --rate R              Poisson arrivals, R requests per step; replaces trace arrivals\n"
     "                        and is required if the trace has no arrival column\n"
     "  --arrival-seed S      seed for the arrivals (default 1)\n"

@@ -22,7 +22,7 @@ The proposal named one NVIDIA GPU without fixing the model. The A100-80GB was th
 
 Every implementation passes `make test` in every benchmark job: 35 host test groups and 58 GPU test groups (log: `results/logs/make_test_9257438.0.log`).
 - Outputs match a float64 reference built from the exact integer data within 2.3e-6 (CPU) and 4.6e-7 (GPU), against a tolerance of 1e-5. FP16 values near 1 are 1e-3 apart, so the tolerance is about 100 times finer than the stored data.
-- Q.K dot products are bit-identical across the CPU and all CUDA variants, contiguous and paged, because the synthetic values make every partial sum exact in FP32.
+- Q.K dot products from the scalar CPU reference equal the exact integer result, and every CUDA variant's dot products are bit-identical to the scalar CPU's, contiguous and paged. The AVX2 and OpenMP kernels are checked through their outputs; their dot products are exact by the same argument (every partial sum is exact in FP32), but the tests do not compare them directly.
 - Padding after the last token is filled with NaN, or with finite values built to win the softmax; neither changes any output.
 - Regenerated KV is bit-identical to the original, in different pages.
 - The GPU replay produces exactly the simulator's schedule through 116 evictions, and every output matches the reference.
@@ -78,7 +78,7 @@ The LMSYS trace has 500 requests (median 334 tokens, 95th percentile 1693) arriv
 | 4096 pages | 0 / 0 | 0 / 0 | 2,780 / 2,780 |
 
 - **Evict-largest evicts less often but wastes more work.** On the LMSYS trace it evicts a third to half as often as evict-newest, but each victim holds a long context, so it regenerates 1.7-2.2x as many tokens. On `synthetic_mixed`, where a minority of requests are very long, it regenerates 2.7-5.8x as many. On `synthetic_uniform`, where all requests are about the same size, the policies are close (1.0-1.8x the regenerated tokens, similar eviction counts; at 1024 pages evict-largest even evicts slightly more often). Counting evictions alone, the TA's concern, would rank the policies the wrong way.
-- **Evict-newest also finishes sooner on the LMSYS trace,** in 2-12% fewer steps at 128-1024 pages. No progress is lost under either policy; the difference is pool utilisation. Evicting the largest request frees many pages at once, and the victim returns to the head of the first-come-first-served queue, where it blocks admission until enough pages are free again. At 128 pages the pool is 69% full on average under evict-largest and 79% under evict-newest. On the synthetic traces the difference is within 4%, and once goes the other way (`synthetic_mixed`, 1200 pages).
+- **Evict-newest also finishes sooner on the LMSYS trace,** in 2-12% fewer steps at 128-1024 pages. No progress is lost under either policy; the difference is pool utilisation. Evicting the largest request frees many pages at once. The victim goes back into the waiting queue at its original (arrival, id) position (`Scheduler::insert_waiting`). Because running requests were admitted first-come-first-served, it has usually arrived earlier than everything still waiting, so it typically becomes the queue head again (inferred, not measured), and a long request at the head blocks admission until enough pages are free. At 128 pages the pool is 69% full on average under evict-largest and 79% under evict-newest. On the synthetic traces the difference is within 4%, and once goes the other way (`synthetic_mixed`, 1200 pages).
 - **Memory pressure ends quickly:** at 2048 pages, just below the 2225-page peak, few requests are evicted and completion time equals the unlimited case.
 - **Eviction at admission** (an ablation, evict-largest): 932 instead of 111 evictions at 512 pages, and 4.5x the regenerated tokens, for 4% fewer steps. That is a bad trade once regeneration has a cost.
 - **Shuffled page placement does not change the schedule** (identical counts) and changes replay attention time by under 1%.
@@ -111,7 +111,7 @@ step     42  running    5  waiting     2  pages     44/60      73.3%      11.0 M
 ## Where an optimization did not help
 
 - **Split-K at large, uniform batches:** speed ratio 0.86-0.93 on paged memory, 0.58-0.85 on contiguous.
-- **Split-K at short contexts:** at 128 tokens (one chunk per head) it is 12-42% slower than the optimized kernel at every batch size.
+- **Split-K at short contexts:** at 128 tokens (one chunk per head) its speed relative to the optimized kernel is 0.58-0.88 at every batch size (`results_tables.md` section 4, where above 1 means split-K is faster).
 - **Split-K chunk size** changes equal-length results by under 17%; at mixed lengths it matters a lot for one request (4.3x faster than the optimized kernel at chunk 64, 1.05x at chunk 512).
 - **The optimized kernel at batch 1:** 2.2x the basic kernel but only 4% of the read-only kernel's bandwidth, because 32 blocks cannot fill 132 SMs; only split-K fixes that.
 - **The basic CUDA kernel at batch 1** is slower than 8 CPU threads.

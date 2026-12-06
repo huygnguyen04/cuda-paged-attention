@@ -402,7 +402,7 @@ def fig3_evictions(results, plots):
         fig, axes = plt.subplots(1, 3, figsize=(12.3, 3.5))
         for ax, (col, ylabel) in zip(axes, [("evictions", "evictions"),
                                             ("regen_tokens", "tokens regenerated"),
-                                            ("last_step", "completion time (steps)")]):
+                                            ("steps", "completion time (executed steps)")]):
             a = agg(t, ["policy", "pool_pages"], col)
             for policy, (color, label) in POLICIES.items():
                 s = a[a["policy"] == policy].sort_values("pool_pages")

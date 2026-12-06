@@ -13,7 +13,7 @@ Measured on an NVIDIA H200 in 4 independent jobs (GPU kernel times typically dif
 
 - **CPU vs GPU:** at batch 32 and 2048 tokens, one decode step takes 115 ms on one CPU core (AVX2), 12-16 ms with 8 OpenMP threads, and 0.31 ms with the optimized CUDA kernel: 40-50x faster than OpenMP.
 - **Kernel optimization:** the optimized kernel reaches 3.6-3.7 TB/s at batch 32-64, 80% of what a pure read kernel achieves and 76% of the nominal 4.8 TB/s, against 0.7-0.8 TB/s for the basic kernel.
-- **Split-K:** up to 12.8x faster for a single 8192-token request. When 32 or more equal-length requests already fill the GPU it is slower: 7-14% lower throughput on the paged layout, 15-42% on the contiguous one. With mixed LMSYS lengths it is 1.5-2.8x faster even at batch 32-64.
+- **Split-K:** up to 12.8x faster for a single 8192-token request. When 32 or more equal-length requests already fill the GPU it is slower: speed ratio 0.86-0.93 against the optimized kernel on the paged layout, 0.58-0.85 on the contiguous one. With mixed LMSYS lengths it is 1.5-2.8x faster even at batch 32-64.
 - **Cost of paging:** for the basic and optimized kernels, kernel time is within about 1.5% of contiguous on equal-length batches, and shuffled (fragmented) pages cost about 1% or less. Measured alone, the per-step block-table upload takes 6-10 µs.
 - **Eviction (LMSYS trace, 128-1024 pages):** evict-largest evicts a third to half as often as evict-newest but regenerates 1.7-2.2x as many tokens.
 - **Not measured:** Nsight Compute could not run on CHTC (no access to GPU performance counters), so occupancy is theoretical.
@@ -68,7 +68,7 @@ All builds, tests and benchmarks run in HTCondor jobs in the `nvidia/cuda:12.1.1
 
 ```
 bash chtc/submit.sh test     # build and run all tests on a GPU
-bash chtc/submit.sh bench    # final benchmarks: 3 runs on H200, plus the eviction replay sweep
+bash chtc/submit.sh bench    # final benchmarks on H200 (3 runs by default, NRUNS; the results use 4), plus the eviction replay sweep
 bash chtc/submit.sh demo     # the demo (below)
 ```
 
