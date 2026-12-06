@@ -319,18 +319,48 @@ bool same_steps(const std::vector<StepRecord>& got, const std::vector<StepRecord
   return true;
 }
 
+// Every victim rule, with the name used on the command line.
+struct PolicyInfo {
+  Policy policy;
+  const char* name;
+};
+const PolicyInfo kAllPolicies[] = {
+    {Policy::EvictNewest, "newest"},        {Policy::EvictLargest, "largest"},
+    {Policy::EvictOldest, "oldest"},        {Policy::EvictSmallest, "smallest"},
+    {Policy::EvictRandom, "random"},        {Policy::EvictMaxRemaining, "maxrem"},
+    {Policy::EvictMinRemaining, "minrem"}};
+
+// W = ceil(fraction * pool) pages, computed exactly for fractions with at most 9 decimals
+// (0.07 * 100 is 7.000000000000001 in floating point, but W must be 7).
+int ref_watermark_pages(double fraction, int pool) {
+  const long long nano = std::llround(fraction * 1e9);
+  return int((nano * pool + 999999999) / 1000000000);
+}
+
+// The EvictRandom choice: mix64(mix64(mix64(seed) + step) + evictions so far) mod the number
+// of candidates, where candidates are in admission order and "evictions so far" counts every
+// eviction of the run before this one.
+int ref_random_index(std::uint64_t seed, int step, long long evictions, int candidates) {
+  const std::uint64_t h = mix64(mix64(mix64(seed) + std::uint64_t(step)) + std::uint64_t(evictions));
+  return int(h % std::uint64_t(candidates));
+}
+
 // Reference simulator. It follows section 4 of docs/DESIGN.md line by line and keeps only
 // page counts, with linear searches everywhere.
 class ReferenceSimulator {
  public:
   ReferenceSimulator(const SchedulerConfig& cfg, const Trace& trace) : cfg_(cfg) {
     for (const Request& r : trace.requests) jobs_.push_back(Job(r));
+    watermark_ = ref_watermark_pages(cfg.watermark, cfg.pool_pages);
   }
 
   Schedule run() {
     Schedule out;
     int step = 0;
+    long long step_limit = 0;  // at least one token is generated per executed step
+    for (const Job& j : jobs_) step_limit += j.r.output_len;
     while (count(Done) < int(jobs_.size())) {
+      if (int(out.steps.size()) > step_limit) throw std::logic_error("reference simulator does not terminate");
       // 1. Arrive
       if (count(Running) == 0 && count(Waiting) == 0) {
         int next = std::numeric_limits<int>::max();
@@ -348,23 +378,24 @@ class ReferenceSimulator {
       for (Job* j : running()) {
         if (j->where != Running) continue;  // evicted earlier in this loop
         if (j->cached % 16 != 0) continue;
-        while (j->where == Running && free_pages() < 1) evict(victim(running()), rec);
+        // Growth ignores the watermark: any free page will do.
+        while (j->where == Running && free_pages() < 1) evict(victim(running(), step), rec);
         if (j->where == Running) ++j->pages;
       }
 
-      // 3. Admit
+      // 3. Admit. The head may take its pages only if at least W pages stay free afterwards.
       bool stop = !rec.evicted.empty();
       while (!stop && count(Waiting) > 0 && count(Running) < cfg_.max_running) {
         Job* head = nullptr;
         for (Job& j : jobs_)
           if (j.where == Waiting && (!head || before(j, *head))) head = &j;
         const int need = pages(head->len() + 1);
-        if (need > free_pages()) {
+        if (free_pages() - need < watermark_) {
           if (!cfg_.evict_on_admit) break;
           int reachable = free_pages();
           for (Job* j : later_than(*head)) reachable += j->pages;
-          if (reachable < need) break;
-          while (free_pages() < need) evict(victim(later_than(*head)), rec);
+          if (reachable - need < watermark_) break;
+          while (free_pages() - need < watermark_) evict(victim(later_than(*head), step), rec);
           stop = true;
         }
         admit(head, need, rec);
@@ -432,16 +463,35 @@ class ReferenceSimulator {
       if (before(head, *j)) v.push_back(j);
     return v;
   }
-  Job* victim(const std::vector<Job*>& candidates) const {  // in admission order, so the newest wins ties
+  // How strongly a rule wants to evict j: the highest score is the victim.
+  long long score(const Job& j) const {
+    const int remaining = j.r.output_len - j.generated;
+    switch (cfg_.policy) {
+      case Policy::EvictNewest: return j.admitted_as;
+      case Policy::EvictOldest: return -j.admitted_as;
+      case Policy::EvictLargest: return j.pages;
+      case Policy::EvictSmallest: return -j.pages;
+      case Policy::EvictMaxRemaining: return remaining;
+      case Policy::EvictMinRemaining: return -remaining;
+      case Policy::EvictRandom: break;
+    }
+    throw std::logic_error("score: unknown policy");
+  }
+  Job* victim(const std::vector<Job*>& candidates, int step) const {
+    if (candidates.empty()) throw std::logic_error("reference simulator: nothing to evict");
+    if (cfg_.policy == Policy::EvictRandom)
+      return candidates[ref_random_index(cfg_.policy_seed, step, evictions_, int(candidates.size()))];
+    // Candidates are in admission order, so ">=" gives ties to the newest admission.
     Job* best = nullptr;
     for (Job* j : candidates)
-      if (cfg_.policy == Policy::EvictNewest || !best || j->pages >= best->pages) best = j;
+      if (!best || score(*j) >= score(*best)) best = j;
     return best;
   }
   void evict(Job* j, StepRecord& rec) {
     j->where = Waiting;
     j->pages = 0;
     ++j->stats.evictions;
+    ++evictions_;
     rec.evicted.push_back(j->r.id);
   }
   void admit(Job* j, int need, StepRecord& rec) {
@@ -463,6 +513,8 @@ class ReferenceSimulator {
   SchedulerConfig cfg_;
   std::vector<Job> jobs_;
   int admissions_ = 0;
+  long long evictions_ = 0;  // in the whole run so far
+  int watermark_ = 0;        // pages
 };
 
 // Run the real scheduler and check on every step the properties that must hold whatever the
@@ -581,6 +633,43 @@ void check_by_hand(Group& g, const char* what, const SchedulerConfig& cfg, const
   g.expect(same_steps(ReferenceSimulator(cfg, trace).run().steps, want), "reference simulator matches too");
 }
 
+// Per-request counts as the --requests-csv file reports them.
+struct RequestRow {
+  int first_admit_step, finish_step, latency_steps, evictions, regen_tokens;
+  bool operator==(const RequestRow& o) const {
+    return first_admit_step == o.first_admit_step && finish_step == o.finish_step &&
+           latency_steps == o.latency_steps && evictions == o.evictions && regen_tokens == o.regen_tokens;
+  }
+};
+
+// Latency is finish_step - arrival + 1 (DESIGN.md section 6).
+std::vector<RequestRow> request_rows(const Trace& trace, const std::vector<RequestStats>& stats) {
+  std::vector<RequestRow> rows;
+  for (std::size_t i = 0; i < stats.size() && i < trace.requests.size(); ++i) {
+    const RequestStats& s = stats[i];
+    rows.push_back({s.first_admit_step, s.finish_step, s.finish_step - trace.requests[i].arrival + 1,
+                    s.evictions, s.regen_tokens});
+  }
+  return rows;
+}
+
+int max_evictions(const std::vector<RequestStats>& stats) {
+  int m = 0;
+  for (const RequestStats& s : stats) m = std::max(m, s.evictions);
+  return m;
+}
+
+// As check_by_hand, and the per-request rows (in trace order) must match as well.
+void check_by_hand(Group& g, const char* what, const SchedulerConfig& cfg, const Trace& trace,
+                   const std::vector<StepRecord>& want, const std::vector<RequestRow>& want_rows) {
+  g.context = what;
+  const Schedule got = run_scheduler(g, cfg, trace), ref = ReferenceSimulator(cfg, trace).run();
+  g.expect(same_steps(got.steps, want), "Scheduler matches the hand-worked steps");
+  g.expect(same_steps(ref.steps, want), "reference simulator matches too");
+  g.expect(request_rows(trace, got.stats) == want_rows, "Scheduler per-request counts match the hand-worked ones");
+  g.expect(request_rows(trace, ref.stats) == want_rows, "reference per-request counts match too");
+}
+
 void test_scheduler_design_example() {
   Group g("scheduler, worked example from DESIGN.md");
   const int A = 0, B = 1, C = 2;
@@ -678,45 +767,362 @@ void test_scheduler_limits() {
   g.finish();
 }
 
+// The new victim rules on one trace where each rule picks a different request.
+//
+// Pool of 13. Six requests arrive at step 0 and are admitted in id order A..F:
+//
+//   id  prompt  output  step 0 attends  pages  remaining at step 1
+//   A     31      4          32           2         3
+//   B      3      2           4           1         1
+//   C     50      3          51           4         2
+//   D      9      3          10           1         2
+//   E     20      4          21           2         3
+//   F     40      3          41           3         2
+//
+// Step 0 fills the pool (2+1+4+1+2+3 = 13), prefill 153. At step 1 only A needs a page
+// (32 cached tokens), so one victim is chosen among all six, A included:
+//
+//   rule      victim  why                                   regen  steps
+//   newest      F     latest admission                        41     4
+//   oldest      A     earliest admission; A evicts itself     32     5
+//   largest     C     4 pages                                 51     4
+//   smallest    D     B and D hold 1 page, D is newer         10     4
+//   maxrem      E     A and E have 3 left, E is newer         21     5
+//   minrem      B     1 left                                   4     4
+//   random      mix64(mix64(mix64(S) + 1) + 0) mod 6: S = 1 gives 0 (A), S = 2 gives 3 (D),
+//               S = 3 gives 2 (C), so the schedules equal oldest, smallest and largest.
+//
+// The victim returns at step 2 if its pages are free by then (B finishes at the end of
+// step 1 and frees 1 page), with prompt + 1 tokens written again:
+//   newest:   step 1 F frees 3, A takes 1 (2 free); B finishes (3 free); step 2 F needs 3.
+//   oldest:   step 1 A frees 2 and leaves; B finishes (3 free); step 2 A needs ceil(33/16) = 3.
+//             A is now the newest admission and finishes last, at step 4.
+//   largest:  step 1 C frees 4, A takes 1 (3 free); B finishes (4 free); step 2 C needs 4.
+//   smallest: step 1 D frees 1, A takes it (0 free); B finishes (1 free); step 2 D needs 1.
+//   maxrem:   step 1 E frees 2, A takes 1 (1 free); B finishes (2 free); step 2 E needs 2.
+//             E finishes alone at step 4.
+//   minrem:   step 1 B frees 1, A takes it (0 free); no one finishes at step 1, so B waits
+//             until C, D and F finish at step 2 and returns at step 3 with 4 tokens.
+void test_scheduler_victim_rules() {
+  Group g("scheduler, victim rules worked by hand");
+  const int A = 0, B = 1, C = 2, D = 3, E = 4, F = 5;
+  const Trace trace = make_trace({{A, 0, 31, 4}, {B, 0, 3, 2}, {C, 0, 50, 3}, {D, 0, 9, 3}, {E, 0, 20, 4}, {F, 0, 40, 3}});
+  SchedulerConfig cfg;
+  cfg.pool_pages = 13;
+  // step, batch (id, tokens attended), evicted, admitted, readmitted, prefill, regen, waiting, used, free
+  const StepRecord step0 = {0, {{A, 32}, {B, 4}, {C, 51}, {D, 10}, {E, 21}, {F, 41}}, {}, {A, B, C, D, E, F}, {},
+                            153, 0, 0, 13, 0};
+  // first admission, finish, latency, evictions, regenerated tokens; for A..F
+  const RequestRow a3 = {0, 3, 4, 0, 0}, b1 = {0, 1, 2, 0, 0}, c2 = {0, 2, 3, 0, 0}, d2 = {0, 2, 3, 0, 0},
+                   e3 = {0, 3, 4, 0, 0}, f2 = {0, 2, 3, 0, 0};
+
+  const std::vector<StepRecord> newest = {
+      step0,
+      {1, {{A, 33}, {B, 5}, {C, 52}, {D, 11}, {E, 22}}, {F}, {}, {}, 0, 0, 1, 11, 2},
+      {2, {{A, 34}, {C, 53}, {D, 12}, {E, 23}, {F, 42}}, {}, {}, {F}, 0, 41, 0, 13, 0},
+      {3, {{A, 35}, {E, 24}, {F, 43}}, {}, {}, {}, 0, 0, 0, 8, 5}};
+  const std::vector<RequestRow> newest_rows = {a3, b1, c2, d2, e3, {0, 3, 4, 1, 41}};
+
+  const std::vector<StepRecord> oldest = {
+      step0,
+      {1, {{B, 5}, {C, 52}, {D, 11}, {E, 22}, {F, 42}}, {A}, {}, {}, 0, 0, 1, 11, 2},
+      {2, {{C, 53}, {D, 12}, {E, 23}, {F, 43}, {A, 33}}, {}, {}, {A}, 0, 32, 0, 13, 0},
+      {3, {{E, 24}, {A, 34}}, {}, {}, {}, 0, 0, 0, 5, 8},
+      {4, {{A, 35}}, {}, {}, {}, 0, 0, 0, 3, 10}};
+  const std::vector<RequestRow> oldest_rows = {{0, 4, 5, 1, 32}, b1, c2, d2, e3, f2};
+
+  const std::vector<StepRecord> largest = {
+      step0,
+      {1, {{A, 33}, {B, 5}, {D, 11}, {E, 22}, {F, 42}}, {C}, {}, {}, 0, 0, 1, 10, 3},
+      {2, {{A, 34}, {D, 12}, {E, 23}, {F, 43}, {C, 52}}, {}, {}, {C}, 0, 51, 0, 13, 0},
+      {3, {{A, 35}, {E, 24}, {C, 53}}, {}, {}, {}, 0, 0, 0, 9, 4}};
+  const std::vector<RequestRow> largest_rows = {a3, b1, {0, 3, 4, 1, 51}, d2, e3, f2};
+
+  const std::vector<StepRecord> smallest = {
+      step0,
+      {1, {{A, 33}, {B, 5}, {C, 52}, {E, 22}, {F, 42}}, {D}, {}, {}, 0, 0, 1, 13, 0},
+      {2, {{A, 34}, {C, 53}, {E, 23}, {F, 43}, {D, 11}}, {}, {}, {D}, 0, 10, 0, 13, 0},
+      {3, {{A, 35}, {E, 24}, {D, 12}}, {}, {}, {}, 0, 0, 0, 6, 7}};
+  const std::vector<RequestRow> smallest_rows = {a3, b1, c2, {0, 3, 4, 1, 10}, e3, f2};
+
+  const std::vector<StepRecord> maxrem = {
+      step0,
+      {1, {{A, 33}, {B, 5}, {C, 52}, {D, 11}, {F, 42}}, {E}, {}, {}, 0, 0, 1, 12, 1},
+      {2, {{A, 34}, {C, 53}, {D, 12}, {F, 43}, {E, 22}}, {}, {}, {E}, 0, 21, 0, 13, 0},
+      {3, {{A, 35}, {E, 23}}, {}, {}, {}, 0, 0, 0, 5, 8},
+      {4, {{E, 24}}, {}, {}, {}, 0, 0, 0, 2, 11}};
+  const std::vector<RequestRow> maxrem_rows = {a3, b1, c2, d2, {0, 4, 5, 1, 21}, f2};
+
+  const std::vector<StepRecord> minrem = {
+      step0,
+      {1, {{A, 33}, {C, 52}, {D, 11}, {E, 22}, {F, 42}}, {B}, {}, {}, 0, 0, 1, 13, 0},
+      {2, {{A, 34}, {C, 53}, {D, 12}, {E, 23}, {F, 43}}, {}, {}, {}, 0, 0, 1, 13, 0},
+      {3, {{A, 35}, {E, 24}, {B, 5}}, {}, {}, {B}, 0, 4, 0, 6, 7}};
+  const std::vector<RequestRow> minrem_rows = {a3, {0, 3, 4, 1, 4}, c2, d2, e3, f2};
+
+  cfg.policy = Policy::EvictNewest;
+  check_by_hand(g, "newest", cfg, trace, newest, newest_rows);
+  cfg.policy = Policy::EvictOldest;
+  check_by_hand(g, "oldest", cfg, trace, oldest, oldest_rows);
+  cfg.policy = Policy::EvictLargest;
+  check_by_hand(g, "largest", cfg, trace, largest, largest_rows);
+  cfg.policy = Policy::EvictSmallest;
+  check_by_hand(g, "smallest", cfg, trace, smallest, smallest_rows);
+  cfg.policy = Policy::EvictMaxRemaining;
+  check_by_hand(g, "maxrem", cfg, trace, maxrem, maxrem_rows);
+  cfg.policy = Policy::EvictMinRemaining;
+  check_by_hand(g, "minrem", cfg, trace, minrem, minrem_rows);
+
+  // The hash values were computed once with mix64 and are pinned here.
+  g.context = "random hash";
+  g.expect(ref_random_index(1, 1, 0, 6) == 0 && ref_random_index(2, 1, 0, 6) == 3 && ref_random_index(3, 1, 0, 6) == 2,
+           "mix64(mix64(mix64(S) + 1) + 0) mod 6 for S = 1, 2, 3");
+  cfg.policy = Policy::EvictRandom;
+  cfg.policy_seed = 1;
+  check_by_hand(g, "random, seed 1 picks A", cfg, trace, oldest, oldest_rows);
+  cfg.policy_seed = 2;
+  check_by_hand(g, "random, seed 2 picks D", cfg, trace, smallest, smallest_rows);
+  cfg.policy_seed = 3;
+  check_by_hand(g, "random, seed 3 picks C", cfg, trace, largest, largest_rows);
+  // The page-shuffling seed must not change the random choice.
+  cfg.seed = 12345;
+  cfg.placement = Placement::Shuffled;
+  check_by_hand(g, "random, seed 3, other page seed", cfg, trace, largest, largest_rows);
+  g.finish();
+}
+
+void test_scheduler_watermark() {
+  Group g("scheduler, admission watermark worked by hand");
+  SchedulerConfig cfg;
+
+  // Pool of 3, evict-newest. X = 17 tokens, Y = 15, output 3 each. Without a watermark this
+  // is the "newest is the requester" case above: 5 steps, Y evicted once, 16 tokens
+  // regenerated. With F = 0.1, W = ceil(0.3) = 1:
+  // Step 0: X needs ceil(18/16) = 2 pages, 3 - 2 = 1 >= 1, admitted. Y needs 1, 1 - 1 = 0 < 1,
+  //         so Y waits.
+  // Steps 1-2: X runs alone (19 and 20 tokens, still 2 pages); Y still does not fit. X finishes.
+  // Step 3: 3 free, 3 - 1 = 2 >= 1, Y admitted with 15 tokens (prefill, not regeneration).
+  // Step 4: Y has 16 cached tokens and grows into a second page. Step 5: Y finishes.
+  // 6 steps, no eviction, nothing regenerated.
+  const int X = 4, Y = 9;
+  const Trace pair = make_trace({{X, 0, 17, 3}, {Y, 0, 15, 3}});
+  const std::vector<StepRecord> waits = {{0, {{X, 18}}, {}, {X}, {}, 17, 0, 1, 2, 1},
+                                         {1, {{X, 19}}, {}, {}, {}, 0, 0, 1, 2, 1},
+                                         {2, {{X, 20}}, {}, {}, {}, 0, 0, 1, 2, 1},
+                                         {3, {{Y, 16}}, {}, {Y}, {}, 15, 0, 0, 1, 2},
+                                         {4, {{Y, 17}}, {}, {}, {}, 0, 0, 0, 2, 1},
+                                         {5, {{Y, 18}}, {}, {}, {}, 0, 0, 0, 2, 1}};
+  const std::vector<RequestRow> waits_rows = {{0, 2, 3, 0, 0}, {3, 5, 6, 0, 0}};
+  cfg.pool_pages = 3;
+  cfg.watermark = 0.0;
+  check_by_hand(g, "pool 3, F = 0 (as before)", cfg, pair,
+                {{0, {{X, 18}, {Y, 16}}, {}, {X, Y}, {}, 32, 0, 0, 3, 0},
+                 {1, {{X, 19}}, {Y}, {}, {}, 0, 0, 1, 2, 1},
+                 {2, {{X, 20}}, {}, {}, {}, 0, 0, 1, 2, 1},
+                 {3, {{Y, 17}}, {}, {}, {Y}, 0, 16, 0, 2, 1},
+                 {4, {{Y, 18}}, {}, {}, {}, 0, 0, 0, 2, 1}},
+                {{0, 2, 3, 0, 0}, {0, 4, 5, 1, 16}});
+  cfg.watermark = 0.1;
+  check_by_hand(g, "pool 3, F = 0.1, Y waits", cfg, pair, waits, waits_rows);
+  // vLLM's default fraction: ceil(0.01 * 3) = 1 page, the same schedule.
+  cfg.watermark = 0.01;
+  check_by_hand(g, "pool 3, F = 0.01, Y waits", cfg, pair, waits, waits_rows);
+  // Nothing is evicted, so the victim rule and evict_on_admit make no difference.
+  cfg.policy = Policy::EvictLargest;
+  cfg.evict_on_admit = true;
+  check_by_hand(g, "pool 3, F = 0.01, largest, on admit", cfg, pair, waits, waits_rows);
+
+  // Growth ignores the watermark. Pool of 4, F = 0.5, W = 2. X (id 0) = 15 tokens, output 3;
+  // Y (id 1) = 1 token, output 3, both at step 0; Z (id 2) = 1 token, output 1, at step 1.
+  // Step 0: X needs 1, 4 - 1 = 3 >= 2; Y needs 1, 3 - 1 = 2 >= 2. Both admitted, 2 free.
+  // Step 1: X has 16 cached tokens and takes a page, leaving 1 free, below W. Z needs 1 and
+  //         1 - 1 = 0 < 2, so Z waits.
+  // Step 2: the same; X and Y finish. Step 3: 4 free, Z is admitted and finishes.
+  // With F = 0, Z is admitted at step 1 into the last page and the trace ends at step 2.
+  const Trace three = make_trace({{0, 0, 15, 3}, {1, 0, 1, 3}, {2, 1, 1, 1}});
+  cfg = SchedulerConfig();
+  cfg.pool_pages = 4;
+  cfg.watermark = 0.5;
+  check_by_hand(g, "growth below the watermark, F = 0.5", cfg, three,
+                {{0, {{0, 16}, {1, 2}}, {}, {0, 1}, {}, 16, 0, 0, 2, 2},
+                 {1, {{0, 17}, {1, 3}}, {}, {}, {}, 0, 0, 1, 3, 1},
+                 {2, {{0, 18}, {1, 4}}, {}, {}, {}, 0, 0, 1, 3, 1},
+                 {3, {{2, 2}}, {}, {2}, {}, 1, 0, 0, 1, 3}},
+                {{0, 2, 3, 0, 0}, {0, 2, 3, 0, 0}, {3, 3, 3, 0, 0}});
+  cfg.watermark = 0.0;
+  check_by_hand(g, "growth below the watermark, F = 0", cfg, three,
+                {{0, {{0, 16}, {1, 2}}, {}, {0, 1}, {}, 16, 0, 0, 2, 2},
+                 {1, {{0, 17}, {1, 3}, {2, 2}}, {}, {2}, {}, 1, 0, 0, 4, 0},
+                 {2, {{0, 18}, {1, 4}}, {}, {}, {}, 0, 0, 0, 3, 1}},
+                {{0, 2, 3, 0, 0}, {0, 2, 3, 0, 0}, {1, 1, 1, 0, 0}});
+
+  // The DESIGN.md example (pool 5, A = 15, B = 33, C = 10, output 3) with F = 0.2, W = 1.
+  // Step 0: A needs 1 (5 - 1 = 4 >= 1), B needs 3 (4 - 3 = 1 >= 1), C needs 1 (1 - 1 = 0 < 1)
+  //         and waits. With evict_on_admit no running request arrived after C, so nothing
+  //         changes.
+  // Step 1: A grows into the last free page. Step 2: A and B finish. Steps 3-5: C alone.
+  // 6 steps and no eviction, against 5 steps and 11 (newest) or 34 (largest) tokens
+  // regenerated without the watermark.
+  const int A = 0, B = 1, C = 2;
+  const Trace example = make_trace({{A, 0, 15, 3}, {B, 0, 33, 3}, {C, 0, 10, 3}});
+  const std::vector<StepRecord> example_steps = {{0, {{A, 16}, {B, 34}}, {}, {A, B}, {}, 48, 0, 1, 4, 1},
+                                                 {1, {{A, 17}, {B, 35}}, {}, {}, {}, 0, 0, 1, 5, 0},
+                                                 {2, {{A, 18}, {B, 36}}, {}, {}, {}, 0, 0, 1, 5, 0},
+                                                 {3, {{C, 11}}, {}, {C}, {}, 10, 0, 0, 1, 4},
+                                                 {4, {{C, 12}}, {}, {}, {}, 0, 0, 0, 1, 4},
+                                                 {5, {{C, 13}}, {}, {}, {}, 0, 0, 0, 1, 4}};
+  const std::vector<RequestRow> example_rows = {{0, 2, 3, 0, 0}, {0, 2, 3, 0, 0}, {3, 5, 6, 0, 0}};
+  cfg = SchedulerConfig();
+  cfg.pool_pages = 5;
+  cfg.watermark = 0.2;
+  for (const PolicyInfo& p : kAllPolicies)
+    for (bool on_admit : {false, true}) {
+      cfg.policy = p.policy;
+      cfg.evict_on_admit = on_admit;
+      const std::string what = std::string("DESIGN.md example, F = 0.2, ") + p.name + (on_admit ? ", on admit" : "");
+      check_by_hand(g, what.c_str(), cfg, example, example_steps, example_rows);
+    }
+  g.finish();
+}
+
+// W = ceil(F * pool), the limits on F, and the refusal of requests that cannot fit beside W.
+void test_scheduler_watermark_rules() {
+  Group g("scheduler, watermark pages and limits");
+  struct Case {
+    double fraction;
+    int pool, pages;
+  };
+  const Case cases[] = {{0.0, 1, 0},     {0.0, 1000, 0},   {0.01, 1, 1},    {0.01, 100, 1},  {0.01, 101, 2},
+                        {0.01, 256, 3},  {0.01, 512, 6},   {0.01, 1024, 11}, {0.1, 3, 1},    {0.1, 10, 1},
+                        {0.1, 30, 3},    {0.07, 100, 7},   {0.3, 10, 3},    {0.2, 5, 1},     {0.5, 4, 2},
+                        {0.999, 10, 10}, {0.25, 0, 0}};
+  for (const Case& c : cases) {
+    g.context = "F = " + std::to_string(c.fraction) + ", pool " + std::to_string(c.pool);
+    g.expect(watermark_pages(c.fraction, c.pool) == c.pages, "watermark_pages is ceil(F * pool)");
+    g.expect(ref_watermark_pages(c.fraction, c.pool) == c.pages, "the test's own ceil agrees");
+  }
+
+  g.context = "limits";
+  const Trace small = make_trace({{0, 0, 1, 1}});
+  for (double bad : {-0.01, 1.0, 1.5, std::numeric_limits<double>::quiet_NaN()}) {
+    SchedulerConfig cfg;
+    cfg.pool_pages = 4;
+    cfg.watermark = bad;
+    g.expect(throws<std::invalid_argument>([&] { Scheduler(cfg, small); }), "F outside [0, 1) is refused");
+  }
+  // 60 + 4 = 64 tokens need all 4 pages. That fits with F = 0, but with W = 1 the request
+  // could never be admitted, so the trace is refused instead of waiting for ever.
+  const Trace exact = make_trace({{0, 0, 60, 4}});
+  SchedulerConfig cfg;
+  cfg.pool_pages = 4;
+  g.expect(!throws<std::invalid_argument>([&] { Scheduler(cfg, exact); }), "exact fit with F = 0");
+  cfg.watermark = 0.01;
+  g.expect(throws<std::invalid_argument>([&] { Scheduler(cfg, exact); }), "exact fit plus W = 1 is refused");
+  cfg.pool_pages = 5;
+  g.expect(!throws<std::invalid_argument>([&] { Scheduler(cfg, exact); }), "4 pages + W = 1 fit in 5");
+  g.finish();
+}
+
+// One random trace and pool, as used by the differential tests. The pool is enlarged until
+// the largest request fits beside the watermark; with F = 0 nothing is enlarged, so the
+// traces and pools are those the test used before the watermark existed.
+Trace random_trace(Rng& rng, int t, SchedulerConfig& cfg) {
+  const int n = rng.range(1, 14), last_arrival = rng.range(0, 40);
+  std::vector<Request> reqs;
+  int largest = 0;
+  for (int i = 0; i < n; ++i) {
+    // Distinct ids that are neither the trace index nor in arrival order.
+    reqs.push_back({(i * 5 + 3) % 17 + 100, rng.range(0, last_arrival), rng.range(1, 70), rng.range(1, 40)});
+    largest = std::max(largest, (reqs.back().prompt_len + reqs.back().output_len + 15) / 16);
+  }
+  cfg.pool_pages = largest + rng.range(0, 12);
+  while (largest + ref_watermark_pages(cfg.watermark, cfg.pool_pages) > cfg.pool_pages) ++cfg.pool_pages;
+  cfg.max_running = t % 3 ? 256 : rng.range(1, 5);
+  cfg.placement = t % 2 ? Placement::Shuffled : Placement::Ordered;
+  return make_trace(reqs);
+}
+
+// Defaults are unchanged: newest, no watermark, and options that do not apply have no effect.
+void test_scheduler_defaults() {
+  Group g("scheduler, defaults and policy names");
+  const SchedulerConfig d;
+  g.expect(d.policy == Policy::EvictNewest && d.watermark == 0.0 && !d.evict_on_admit && d.max_running == 256 &&
+               d.placement == Placement::Ordered,
+           "default config: newest, F = 0, no eviction at admission");
+  for (const PolicyInfo& p : kAllPolicies) {
+    g.context = p.name;
+    Policy parsed = p.policy == Policy::EvictNewest ? Policy::EvictLargest : Policy::EvictNewest;
+    g.expect(parse_policy(p.name, parsed) && parsed == p.policy, "parse_policy");
+    g.expect(std::string(policy_name(p.policy)) == p.name, "policy_name");
+  }
+  g.context = "unknown names";
+  Policy parsed = Policy::EvictNewest;
+  g.expect(!parse_policy("lru", parsed) && !parse_policy("", parsed) && !parse_policy("Newest", parsed),
+           "unknown names are rejected");
+
+  // For every rule except random, policy_seed and the page seed change nothing; neither does
+  // writing F = 0 explicitly. Random depends on its seed and only on its seed.
+  Rng rng(77);
+  int random_differs = 0, random_not_newest = 0;
+  for (int t = 0; t < 300; ++t) {
+    SchedulerConfig base;
+    const Trace trace = random_trace(rng, t, base);
+    g.context = "trace " + std::to_string(t);
+    auto steps_of = [&](Policy policy, std::uint64_t policy_seed, std::uint64_t page_seed) {
+      SchedulerConfig cfg = base;
+      cfg.policy = policy;
+      cfg.policy_seed = policy_seed;
+      cfg.seed = page_seed;
+      cfg.watermark = 0.0;
+      return run_scheduler(g, cfg, trace).steps;
+    };
+    for (const PolicyInfo& p : kAllPolicies) {
+      if (p.policy == Policy::EvictRandom) continue;
+      g.expect(steps_of(p.policy, 1, 1) == steps_of(p.policy, 999, 31), "policy_seed and page seed change nothing");
+    }
+    g.expect(steps_of(Policy::EvictRandom, 5, 1) == steps_of(Policy::EvictRandom, 5, 31),
+             "the page seed does not change the random choice");
+    random_differs += steps_of(Policy::EvictRandom, 5, 1) != steps_of(Policy::EvictRandom, 6, 1);
+    random_not_newest += steps_of(Policy::EvictRandom, 5, 1) != steps_of(Policy::EvictNewest, 5, 1);
+  }
+  g.context = "random";
+  g.expect(random_differs > 10, "a different policy_seed changes some random schedules");
+  g.expect(random_not_newest > 10, "random is not evict-newest");
+  g.finish();
+}
+
 void test_scheduler_random() {
   constexpr int kTraces = 3000;
-  for (Policy policy : {Policy::EvictNewest, Policy::EvictLargest})
-    for (bool evict_on_admit : {false, true}) {
-      Group g(std::string("scheduler, ") + std::to_string(kTraces) + " random traces, " +
-              (policy == Policy::EvictNewest ? "newest" : "largest") + (evict_on_admit ? ", on admit" : ""));
-      Rng rng(2026);
-      long long evictions = 0;
-      for (int t = 0; t < kTraces; ++t) {
-        g.context = "trace " + std::to_string(t);
-        const int n = rng.range(1, 14), last_arrival = rng.range(0, 40);
-        std::vector<Request> reqs;
-        int largest = 0;
-        for (int i = 0; i < n; ++i) {
-          // Distinct ids that are neither the trace index nor in arrival order.
-          reqs.push_back({(i * 5 + 3) % 17 + 100, rng.range(0, last_arrival), rng.range(1, 70), rng.range(1, 40)});
-          largest = std::max(largest, (reqs.back().prompt_len + reqs.back().output_len + 15) / 16);
-        }
-        SchedulerConfig cfg;
-        cfg.pool_pages = largest + rng.range(0, 12);
-        cfg.max_running = t % 3 ? 256 : rng.range(1, 5);
-        cfg.policy = policy;
-        cfg.evict_on_admit = evict_on_admit;
-        cfg.placement = t % 2 ? Placement::Shuffled : Placement::Ordered;
-        const Trace trace = make_trace(reqs);
-        const Schedule got = run_scheduler(g, cfg, trace), want = ReferenceSimulator(cfg, trace).run();
-        g.expect(same_steps(got.steps, want.steps), "schedule equals the reference simulator's");
-        if (!g.expect(got.stats.size() == want.stats.size(), "one stats entry per request")) continue;
-        for (std::size_t i = 0; i < want.stats.size(); ++i) {
-          const RequestStats &a = got.stats[i], &b = want.stats[i];
-          g.expect(a.first_admit_step == b.first_admit_step && a.finish_step == b.finish_step &&
-                       a.evictions == b.evictions && a.regen_tokens == b.regen_tokens,
+  for (const PolicyInfo& p : kAllPolicies)
+    for (bool evict_on_admit : {false, true})
+      for (double watermark : {0.0, 0.01, 0.1}) {
+        char name[96];
+        std::snprintf(name, sizeof name, "scheduler, %d random traces, %s%s, F=%.2f", kTraces, p.name,
+                      evict_on_admit ? ", on admit" : "", watermark);
+        Group g(name);
+        Rng rng(2026);
+        long long evictions = 0;
+        for (int t = 0; t < kTraces; ++t) {
+          g.context = "trace " + std::to_string(t);
+          SchedulerConfig cfg;
+          cfg.policy = p.policy;
+          cfg.evict_on_admit = evict_on_admit;
+          cfg.watermark = watermark;
+          cfg.policy_seed = std::uint64_t(t) * 7919 + 1;  // used by random only
+          const Trace trace = random_trace(rng, t, cfg);
+          const Schedule got = run_scheduler(g, cfg, trace), want = ReferenceSimulator(cfg, trace).run();
+          g.expect(same_steps(got.steps, want.steps), "schedule equals the reference simulator's");
+          if (!g.expect(got.stats.size() == want.stats.size(), "one stats entry per request")) continue;
+          g.expect(request_rows(trace, got.stats) == request_rows(trace, want.stats),
                    "request stats equal the reference simulator's");
-          evictions += b.evictions;
+          g.expect(max_evictions(got.stats) == max_evictions(want.stats), "max evictions per request");
+          for (const RequestStats& s : want.stats) evictions += s.evictions;
         }
+        // A watermark exists to prevent evictions: about 2,300-2,600 remain at F = 0.01 and
+        // 1,700-1,900 at F = 0.1 without eviction at admission, against 4,000-4,800 at F = 0.
+        g.expect(evictions > (watermark == 0.0 ? kTraces : kTraces / 2), "the traces cause plenty of evictions");
+        g.finish();
       }
-      g.expect(evictions > kTraces, "the traces cause plenty of evictions");
-      g.finish();
-    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -839,6 +1245,10 @@ int main(int, char** argv) {
     test_scheduler_design_example();
     test_scheduler_self_eviction();
     test_scheduler_limits();
+    test_scheduler_victim_rules();
+    test_scheduler_watermark();
+    test_scheduler_watermark_rules();
+    test_scheduler_defaults();
     test_scheduler_random();
     test_trace_parsing();
     test_trace_arrivals();
