@@ -1,0 +1,36 @@
+     63     0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+      5 ptxas info    : Used 64 registers, 2592 bytes smem, 476 bytes cmem[0]
+      4 ptxas info    : Used 64 registers, 432 bytes cmem[0]
+      4 ptxas info    : Used 64 registers, 2592 bytes smem
+      4 ptxas info    : Used 56 registers, 444 bytes cmem[0]
+      3 ptxas info    : Used 64 registers
+      3 ptxas info    : Used 63 registers, 2592 bytes smem, 476 bytes cmem[0]
+      3 ptxas info    : Used 62 registers, 2592 bytes smem, 476 bytes cmem[0]
+      2 ptxas info    : Used 64 registers, 376 bytes cmem[0]
+      2 ptxas info    : Used 62 registers, 2592 bytes smem
+      2 ptxas info    : Used 60 registers, 444 bytes cmem[0]
+      2 ptxas info    : Used 60 registers
+      2 ptxas info    : Used 58 registers, 2592 bytes smem, 476 bytes cmem[0]
+      2 ptxas info    : Used 54 registers, 444 bytes cmem[0]
+      2 ptxas info    : Used 40 registers, 424 bytes cmem[0]
+      2 ptxas info    : Used 4 registers, 352 bytes cmem[0]
+      2 ptxas info    : Used 28 registers, 392 bytes cmem[0], 8 bytes cmem[2]
+      1 ptxas info    : Used 62 registers
+      1 ptxas info    : Used 61 registers, 2592 bytes smem, 476 bytes cmem[0]
+      1 ptxas info    : Used 60 registers, 2592 bytes smem
+      1 ptxas info    : Used 59 registers, 2592 bytes smem, 476 bytes cmem[0]
+      1 ptxas info    : Used 56 registers, 2592 bytes smem
+      1 ptxas info    : Used 56 registers
+      1 ptxas info    : Used 55 registers, 2592 bytes smem, 476 bytes cmem[0]
+      1 ptxas info    : Used 40 registers
+      1 ptxas info    : Used 4 registers
+      1 ptxas info    : Used 34 registers, 512 bytes smem, 400 bytes cmem[0]
+      1 ptxas info    : Used 32 registers
+      1 ptxas info    : Used 31 registers, 512 bytes smem, 400 bytes cmem[0]
+      1 ptxas info    : Used 31 registers, 512 bytes smem
+      1 ptxas info    : Used 30 registers, 416 bytes cmem[0], 8 bytes cmem[2]
+      1 ptxas info    : Used 30 registers
+      1 ptxas info    : Used 29 registers, 416 bytes cmem[0], 8 bytes cmem[2]
+      1 ptxas info    : Used 28 registers, 416 bytes cmem[0], 8 bytes cmem[2]
+      1 ptxas info    : Used 28 registers
+      1 ptxas info    : Used 26 registers, 416 bytes cmem[0], 8 bytes cmem[2]

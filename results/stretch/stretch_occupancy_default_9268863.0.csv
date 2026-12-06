@@ -1,0 +1,27 @@
+# gpu=NVIDIA H200
+# driver=590.48.01
+# cuda=12.1
+# gpu_l2_bytes=52428800
+# gpu_peak_gbps=4800
+# gpu_sms=132
+# cpu=INTEL(R) XEON(R) PLATINUM 8568Y+
+# cpu_threads=none
+# cpu_cache_bytes=830472192
+# loadavg=8.03 8.20 8.84 7/5138 1923
+# host=tnbui4-9268863.0-gpu5000.chtc.wisc.edu
+# date=2026-12-05T21:35:43Z
+# seed=1
+# args=build/bench_gpu --mode all --batches 1,8,32,64 --ctx 128,256,512,1024,1040,2048,2064,4096,8192 --trace traces/lmsys_500.csv --reps 20 --csv /var/lib/condor/execute/slot2/dir_258520/scratch/out_0/stretch_gpu_default_9268863.0.csv --occupancy-csv /var/lib/condor/execute/slot2/dir_258520/scratch/out_0/stretch_occupancy_default_9268863.0.csv
+kernel,layout,threads_per_block,registers,shared_bytes,max_blocks_per_sm,max_warps_per_sm,active_warps_per_sm,occupancy
+basic_scores,contig,128,32,0,16,64,64,1
+basic_softmax,contig,128,31,512,16,64,64,1
+basic_values,contig,128,32,0,16,64,64,1
+basic_scores,paged,128,32,0,16,64,64,1
+basic_softmax,paged,128,31,512,16,64,64,1
+basic_values,paged,128,32,0,16,64,64,1
+opt_chunk,contig,128,64,2592,8,64,32,0.5
+opt_chunk,paged,128,64,2592,8,64,32,0.5
+splitk_chunk,contig,128,68,2592,7,64,28,0.4375
+splitk_combine,contig,128,32,0,16,64,64,1
+splitk_chunk,paged,128,63,2592,8,64,32,0.5
+splitk_combine,paged,128,32,0,16,64,64,1
