@@ -20,6 +20,17 @@ Measured on an NVIDIA H200 in 4 independent jobs (GPU kernel times typically dif
 - **Eviction (LMSYS trace, 128-1024 pages):** evict-largest evicts a third to half as often as evict-newest but regenerates 1.7-2.2x as many tokens.
 - **Not measured:** Nsight Compute could not run on CHTC (no access to GPU performance counters), so occupancy is theoretical.
 
+## Stretch work
+
+Extended experiments done after the baseline live on the [`stretch` branch](https://github.com/huygnguyen04/cuda-paged-attention/tree/stretch), with the full write-up in [docs/STRETCH.md](https://github.com/huygnguyen04/cuda-paged-attention/blob/stretch/docs/STRETCH.md), results in `results/stretch/` and figures in `plots/stretch/` on that branch. The baseline results above are unchanged; the final report summarizes this work in its Extended Experiments section.
+
+- **Split-K occupancy test (H200):** with every kernel capped at 56 registers, both layouts fit 9 split-K blocks per SM, and split-K's paged/contiguous time ratio moves from a median of 0.905 to 0.989. Most of the paged advantage is consistent with occupancy, though the cap also changes code generation.
+- **Kernel-selection rule:** a rule that sees only lengths, heads and block capacity picks a kernel within 1.14x (contiguous) and 1.21x (paged) of the best on held-out shapes; the optimized kernel alone is 2.85x in the median. It is scored offline, not built into the replay.
+- **Seven victim rules (simulation, 10 arrival seeds):** evict-smallest regenerates the fewest tokens in every setting that evicts (0.43-0.72x of evict-newest on LMSYS), at the cost of evicting some requests many more times.
+- **Admission reserve (simulation):** keeping 1% of the pool free when admitting cuts regenerated tokens by 15-48% while steps change by -1.2% to +0.9%.
+- **Robustness:** evict-newest stays ahead of evict-largest on LMSYS at any price for regeneration, and over 19 further 500-conversation samples evict-largest regenerates 2.1-2.2x as many tokens on average, more in every sample.
+- **Page size:** 16-token pages leave 1.3% of allocated slots empty on LMSYS, against 5.3% at 64 tokens and 10.3% at 128.
+
 ## Layout
 
 | Path | Contents |
