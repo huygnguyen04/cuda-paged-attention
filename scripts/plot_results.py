@@ -19,6 +19,7 @@ import sys
 import textwrap
 
 import matplotlib
+import matplotlib.lines
 import matplotlib.patches
 import matplotlib.ticker
 matplotlib.use("Agg")
@@ -40,6 +41,15 @@ KERNELS = ["cuda_basic", "cuda_opt", "cuda_splitk"]
 LAYOUTS = [("contig", None, "", "contiguous"), ("paged", "ordered", "//", "paged, in order"),
            ("paged", "shuffled", "xx", "paged, shuffled")]
 CONFIG = ["impl", "layout", "placement", "batch", "ctx", "chunk"]
+
+# --paper: draw each figure at the width it is printed in the IEEE two-column report, so the
+# fonts come out at their real size, and leave the hardware notes to the captions.
+PAPER = False
+TEXT_W, COL_W = 7.0, 3.45  # inches; IEEEtran \textwidth is 7.16 and \columnwidth 3.5
+
+
+def pick(paper, screen):
+    return paper if PAPER else screen
 
 
 # ---------- reading ----------
@@ -128,10 +138,35 @@ def style():
         "axes.spines.top": False, "axes.spines.right": False,
         "axes.grid": True, "grid.color": GRID, "grid.linewidth": 0.7, "axes.axisbelow": True,
         "legend.frameon": False, "axes.titlesize": 9.5, "axes.titleweight": "bold",
+        "legend.fontsize": 7.5,
     })
+    if PAPER:
+        plt.rcParams.update({
+            "savefig.dpi": 300, "font.family": "serif",
+            "font.serif": ["Times New Roman", "STIXGeneral", "DejaVu Serif"], "mathtext.fontset": "stix",
+            "font.size": 8.5, "axes.labelsize": 8.5, "axes.titlesize": 8.5, "axes.titleweight": "bold",
+            "xtick.labelsize": 8, "ytick.labelsize": 8, "legend.fontsize": 8,
+            "xtick.color": INK, "ytick.color": INK, "axes.edgecolor": INK,
+            "axes.linewidth": 0.7, "xtick.major.width": 0.7, "ytick.major.width": 0.7,
+            "xtick.major.size": 3, "ytick.major.size": 3, "xtick.major.pad": 2, "ytick.major.pad": 2,
+            "axes.labelpad": 2, "axes.titlepad": 4, "hatch.linewidth": 0.7,
+            "legend.handlelength": 1.8, "legend.columnspacing": 1.2, "legend.handletextpad": 0.5,
+            "legend.borderaxespad": 0.3, "legend.labelspacing": 0.3,
+        })
+
+
+def top_for(fig, rows=1):
+    """Fraction of the figure height left for the axes under a figure-wide legend of `rows` rows."""
+    return 1 - (0.06 + 0.17 * rows) / fig.get_figheight() if PAPER else 1 - 0.1 * rows
 
 
 def finish(fig, plots, name, note, top=1.0):
+    if PAPER:
+        fig.tight_layout(rect=(0, 0, 1, top), pad=0.25, h_pad=0.8, w_pad=0.6)
+        fig.savefig(os.path.join(plots, name))
+        plt.close(fig)
+        print("wrote", name)
+        return
     width_chars = int(fig.get_figwidth() * 17)  # about 17 characters per inch at 7 pt
     lines = textwrap.wrap(note, width_chars)
     fig.text(0.01, 0.005, chr(10).join(lines), fontsize=7, color=INK2, ha="left", va="bottom")
@@ -141,8 +176,8 @@ def finish(fig, plots, name, note, top=1.0):
     print("wrote", name)
 
 
-def panels(n, width=3.6, height=3.4, **kw):
-    cols = min(n, 4)
+def panels(n, width=3.6, height=3.4, cols=None, **kw):
+    cols = cols or min(n, 4)
     rows = -(-n // cols)
     fig, axes = plt.subplots(rows, cols, figsize=(width * cols, height * rows), squeeze=False, **kw)
     flat = list(axes.flat)
@@ -151,10 +186,16 @@ def panels(n, width=3.6, height=3.4, **kw):
     return fig, flat
 
 
-def line(ax, x, d, color, marker, label, linestyle="-"):
-    ax.plot(x, d["med"], color=color, marker=marker, markersize=5, linewidth=1.8,
-            linestyle=linestyle, label=label, markeredgecolor="white", markeredgewidth=0.6)
-    ax.fill_between(x, d["lo"], d["hi"], color=color, alpha=0.15, linewidth=0)
+def line(ax, x, d, color, marker, label, linestyle="-", band=0.15):
+    ax.plot(x, d["med"], color=color, marker=marker, markersize=pick(4, 5), linewidth=pick(1.4, 1.8),
+            linestyle=linestyle, label=label, markeredgecolor="white", markeredgewidth=pick(0.4, 0.6))
+    ax.fill_between(x, d["lo"], d["hi"], color=color, alpha=band, linewidth=0)
+
+
+def kilo(v, _pos=None):
+    """1024 -> 1K, so seven context ticks fit under a narrow panel."""
+    v = int(round(v))
+    return f"{v // 1024}K" if v >= 1024 and v % 1024 == 0 else str(v)
 
 
 def log2_axis(ax, which, values):
@@ -163,8 +204,38 @@ def log2_axis(ax, which, values):
         # Label powers of two only; 1040 and 2064 would overprint 1024 and 2048.
         ticks = sorted(v for v in values if v > 0 and (int(v) & (int(v) - 1)) == 0) or sorted(values)
         ax.set_xticks(ticks)
-        ax.get_xaxis().set_major_formatter(matplotlib.ticker.ScalarFormatter())
+        ax.get_xaxis().set_major_formatter(
+            matplotlib.ticker.FuncFormatter(kilo) if PAPER else matplotlib.ticker.ScalarFormatter())
         ax.minorticks_off()
+
+
+def plain_ticks():
+    """1, 4, 16 rather than 1.00, 4.00, 16.00 on a log axis."""
+    if PAPER:
+        return matplotlib.ticker.FuncFormatter(lambda v, _p: f"{v:g}")
+    return matplotlib.ticker.ScalarFormatter()
+
+
+GRID2 = {"width": COL_W / 2, "height": 1.5, "cols": 2}  # 2x2 grid that fits one IEEE column
+
+
+def outer_labels(axes, n, xlabel=None, ylabel=None, cols=2):
+    """x label on the bottom row only, y label on the left column only."""
+    for i, ax in enumerate(axes[:n]):
+        if xlabel is not None:
+            ax.set_xlabel(xlabel if i >= n - cols else "")
+        if ylabel is not None:
+            ax.set_ylabel(ylabel if i % cols == 0 else "")
+
+
+def top_legend(fig, handles, labels=None, rows=1, ncol=None):
+    """One legend for the whole figure, centred above the panels."""
+    if labels is None:
+        labels = [h.get_label() for h in handles]
+    ncol = ncol or -(-len(handles) // rows)
+    fig.legend(handles, labels, loc="upper center", ncol=ncol, bbox_to_anchor=(0.5, 1.0),
+               **({} if PAPER else {"fontsize": 7.5}))
+    return top_for(fig, rows)
 
 
 def hw_note(gpu=None, cpu=None, extra="", spread="band"):
@@ -198,19 +269,33 @@ def fig1(gpu_rows, cpu_rows, gpu_info, cpu_info, plots):
         return False
     a = agg(d, ["impl", "batch", "ctx"], "wall_us")
     batches = sorted(a["batch"].unique())
-    fig, axes = panels(len(batches), sharey=True)
+    fig, axes = panels(len(batches), sharey=True, **pick(dict(GRID2, sharex=True), {}))
     for ax, b in zip(axes, batches):
         for impl, (color, marker, label) in IMPLS.items():
             s = a[(a["impl"] == impl) & (a["batch"] == b)].sort_values("ctx")
             if not s.empty:
-                line(ax, s["ctx"], s, color, marker, omp_label if impl == "omp" else label)
+                if PAPER:  # short names so the legend fits above one column
+                    label = {"cpu_avx2": "CPU, 1 thread", "omp": f"OpenMP, {omp_label.split('(')[-1].rstrip(')')}"
+                             if "(" in omp_label else "OpenMP"}.get(impl, label)
+                line(ax, s["ctx"], s, color, marker, label if PAPER else (omp_label if impl == "omp" else label))
         log2_axis(ax, "x", a["ctx"].unique())
         ax.set_yscale("log")
         ax.set_title(f"batch {b}")
-        ax.set_xlabel("context length (tokens)")
-    axes[0].set_ylabel("latency per decode step (us, wall)")
-    axes[0].legend(fontsize=7.5)
-    finish(fig, plots, "fig1_latency_vs_context.png", hw_note(gpu_info, cpu_info))
+        ax.set_xlabel(pick("context (tokens)", "context length (tokens)"))
+    axes[0].set_ylabel(pick("time per decode step (µs)", "latency per decode step (us, wall)"))
+    if PAPER:
+        outer_labels(axes, len(batches), "context (tokens)", "time per step (µs)")
+    top = 1.0
+    if PAPER:
+        handles = [h for h in axes[0].get_legend_handles_labels()[0]]
+        for ax in axes[1:]:  # batch 64 has no CPU lines, so take the handles from every panel
+            for h in ax.get_legend_handles_labels()[0]:
+                if h.get_label() not in [x.get_label() for x in handles]:
+                    handles.append(h)
+        top = top_legend(fig, handles, rows=2, ncol=3)
+    else:
+        axes[0].legend(fontsize=7.5)
+    finish(fig, plots, "fig1_latency_vs_context.png", hw_note(gpu_info, cpu_info), top=top)
     return True
 
 
@@ -228,7 +313,7 @@ def fig1b(cpu_rows, cpu_info, plots):
     tmin = d["threads"].min()
     ctx = d["ctx"].max()
     a = agg(d[d["ctx"] == ctx], ["batch", "threads"], "speedup")
-    fig, ax = plt.subplots(figsize=(4.8, 3.8))
+    fig, ax = plt.subplots(figsize=pick((COL_W, 2.4), (4.8, 3.8)))
     colors = [v[0] for v in IMPLS.values()]
     for i, b in enumerate(sorted(a["batch"].unique())):
         s = a[a["batch"] == b].sort_values("threads")
@@ -237,11 +322,12 @@ def fig1b(cpu_rows, cpu_info, plots):
     ax.plot(t, t / tmin, color=INK2, linestyle="--", linewidth=1.2, label="ideal")
     log2_axis(ax, "x", t)
     ax.set_yscale("log", base=2)
-    ax.yaxis.set_major_formatter(matplotlib.ticker.ScalarFormatter())
+    ax.yaxis.set_major_formatter(plain_ticks())
     ax.set_xlabel("OpenMP threads")
     ax.set_ylabel(f"speedup over {tmin} thread{'s' if tmin != 1 else ''}")
-    ax.set_title(f"OpenMP thread scaling, context {ctx}")
-    ax.legend(fontsize=7.5)
+    if not PAPER:  # the caption carries the title in the report
+        ax.set_title(f"OpenMP thread scaling, context {ctx}")
+    ax.legend(**pick({"loc": "upper left"}, {"fontsize": 7.5}))
     top = d[(d["ctx"] == ctx) & (d["threads"] == d["threads"].max())]
     note = (f"{top['eff_gbps'].median():.0f} GB/s of K/V at {int(top['threads'].max())} threads; "
             "shared node, threads not pinned")
@@ -269,8 +355,8 @@ def layout_bars(fig_name, col, ylabel, title, gpu_rows, gpu_info, gpu_meta, plot
     ctx = d["ctx"].max()
     a = agg(d[d["ctx"] == ctx], CONFIG, col)
     batches = sorted(a["batch"].unique())
-    fig, axes = panels(len(batches), width=3.8)
-    peak = pd.to_numeric(gpu_meta.get("gpu_peak_gbps"), errors="coerce")
+    fig, axes = panels(len(batches), **pick(dict(GRID2, height=1.45, sharey=True), {"width": 3.8}))
+    peak =pd.to_numeric(gpu_meta.get("gpu_peak_gbps"), errors="coerce")
     kernels = [k for k in KERNELS if k in set(a["impl"])]
     for ax, b in zip(axes, batches):
         s = a[a["batch"] == b]
@@ -282,23 +368,34 @@ def layout_bars(fig_name, col, ylabel, title, gpu_rows, gpu_info, gpu_meta, plot
                     continue
                 r = r.iloc[0]
                 ax.bar(i + (j - 1) * width, r["med"], width * 0.92, color=IMPLS[k][0], hatch=hatch,
-                       edgecolor="white", linewidth=0.8,
+                       edgecolor="white", linewidth=pick(0.5, 0.8),
                        yerr=[[r["med"] - r["lo"]], [r["hi"] - r["med"]]], ecolor=INK2,
                        error_kw={"elinewidth": 0.9, "capsize": 2})
         read = s[s["impl"] == "cuda_read"]
         if not read.empty:
-            ax.axhline(read["med"].iloc[0], color=INK, linewidth=1.3, label="cuda_read (reads only)")
+            ax.axhline(read["med"].iloc[0], color=INK, linewidth=pick(1.1, 1.3),
+                       label=pick("read-only kernel", "cuda_read (reads only)"))
         if show_peak and np.isfinite(peak):
-            ax.axhline(peak, color=INK2, linewidth=1.2, linestyle="--", label="nominal peak")
+            ax.axhline(peak, color=INK2, linewidth=pick(1.0, 1.2), linestyle="--", label="nominal peak")
         ax.set_xticks(range(len(kernels)))
-        ax.set_xticklabels([IMPLS[k][2].replace("CUDA ", "") for k in kernels])
+        ax.set_xticklabels([IMPLS[k][2].replace("CUDA ", "").replace("optimized", pick("opt.", "optimized"))
+                            for k in kernels])
         ax.set_title(f"batch {b}")
+    if PAPER and "GB/s" in ylabel:
+        ax0 = axes[0]
+        ax0.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _p: f"{v / 1000:g}"))
+        ylabel = "bandwidth (TB/s)"
     axes[0].set_ylabel(ylabel)
-    handles = [matplotlib.patches.Patch(facecolor="#bbbbbb", hatch=h, edgecolor="white", label=name)
-               for _, _, h, name in LAYOUTS]
+    if PAPER:
+        outer_labels(axes, len(batches), None, ylabel)
+    # Grey swatches for the storage layout: the colour already names the kernel.
+    handles = [matplotlib.patches.Patch(facecolor=pick("#999999", "#bbbbbb"), hatch=h, edgecolor="white",
+                                        label=name) for _, _, h, name in LAYOUTS]
     handles += axes[0].get_legend_handles_labels()[0]
-    fig.legend(handles=handles, fontsize=7.5, loc="upper center", ncol=len(handles))
-    finish(fig, plots, fig_name, hw_note(gpu_info, extra=f"{title}, context {ctx}", spread="error bar"), top=0.92)
+    top = top_legend(fig, handles, rows=2, ncol=3) if PAPER else 0.92
+    if not PAPER:
+        fig.legend(handles=handles, fontsize=7.5, loc="upper center", ncol=len(handles))
+    finish(fig, plots, fig_name, hw_note(gpu_info, extra=f"{title}, context {ctx}", spread="error bar"), top=top)
     return True
 
 
@@ -319,8 +416,12 @@ def fig2c(gpu_rows, gpu_info, plots):
         ratios.append(r)
     ratios = pd.concat(ratios) if ratios else pd.DataFrame()
     npanels = int(not ratios.empty) + int(not up.empty)
-    fig, axes = plt.subplots(1, npanels, figsize=(4.8 * npanels, 3.8), squeeze=False)
-    axes = list(axes[0])
+    if PAPER:  # stacked, to fit one column
+        fig, axes = plt.subplots(npanels, 1, figsize=(COL_W, 2.25 * npanels), squeeze=False)
+        axes = list(axes[:, 0])
+    else:
+        fig, axes = plt.subplots(1, npanels, figsize=(4.8 * npanels, 3.8), squeeze=False)
+        axes = list(axes[0])
     if not ratios.empty:
         ax = axes.pop(0)
         batch = ratios["batch"].max()
@@ -333,22 +434,38 @@ def fig2c(gpu_rows, gpu_info, plots):
         ax.axhline(1.0, color=INK2, linewidth=1)
         log2_axis(ax, "x", a["ctx"].unique())
         ax.set_xlabel("context length (tokens)")
-        ax.set_ylabel("paged / contiguous kernel time")
+        ax.set_ylabel(pick("paged / contiguous time", "paged / contiguous kernel time"))
         ax.set_title(f"paged relative to contiguous, batch {batch}")
-        ax.legend(fontsize=6.5)
+        if PAPER:
+            # Colour = kernel, line style = page placement: two short legends instead of six entries.
+            kern = [matplotlib.lines.Line2D([], [], color=IMPLS[k][0], marker=IMPLS[k][1], markersize=4,
+                                            markeredgecolor="white", markeredgewidth=0.4, linewidth=1.4,
+                                            label=IMPLS[k][2].replace("CUDA ", "")) for k in KERNELS]
+            place = [matplotlib.lines.Line2D([], [], color=INK2, linestyle=ls, linewidth=1.2, label=p)
+                     for p, ls in (("in order", "-"), ("shuffled", "--"))]
+            first = ax.legend(handles=kern, loc="lower right", title="kernel", title_fontsize=7.5)
+            ax.add_artist(first)
+            ax.legend(handles=place, loc="lower center", title="pages", title_fontsize=7.5)
+        else:
+            ax.legend(fontsize=6.5)
     if not up.empty:
         ax = axes.pop(0)
         a = agg(up, ["batch", "ctx"], "median_us")
         ctxs = sorted(a["ctx"].unique())
+        if PAPER:  # 1040 and 2064 overlap 1024 and 2048; the text discusses them separately
+            ctxs = [c for c in ctxs if (int(c) & (int(c) - 1)) == 0]
         shades = plt.cm.Blues(np.linspace(0.4, 0.9, len(ctxs)))
         for c, shade in zip(ctxs, shades):
             s = a[a["ctx"] == c].sort_values("batch")
-            line(ax, s["batch"], s, shade, "o", f"context {c}")
+            line(ax, s["batch"], s, shade, "o", pick(kilo(c), f"context {c}"), band=pick(0.08, 0.15))
         log2_axis(ax, "x", a["batch"].unique())
         ax.set_xlabel("batch size")
-        ax.set_ylabel("block-table upload (us)")
+        ax.set_ylabel(pick("table upload (µs)", "block-table upload (us)"))
         ax.set_title("per-step table upload")
-        ax.legend(fontsize=7)
+        if PAPER:
+            ax.legend(loc="upper left", ncol=2, title="context (tokens)", title_fontsize=7.5)
+        else:
+            ax.legend(fontsize=7)
     finish(fig, plots, "fig2c_paging_overhead.png",
            hw_note(gpu_info, extra="ratio of kernel times. Contiguous vs paged differs in the table lookup and in "
                    "data order; ordered vs shuffled isolates placement. Upload = copy + sync" + floor_note(gpu_rows)))
@@ -371,21 +488,30 @@ def fig3_pages(results, plots):
         pools = sorted({k[2] for k in runs if k[0] == trace})
         if len(pools) > 4:  # smallest, middle, largest under the peak, and the largest
             pools = [pools[0], pools[len(pools) // 2 - 1], pools[-2], pools[-1]]
-        fig, axes = panels(len(pools), width=3.9, height=3.2)
+        fig, axes = panels(len(pools), **pick(GRID2, {"width": 3.9, "height": 3.2}))
         for ax, pool in zip(axes, pools):
             for policy, (color, label) in POLICIES.items():
                 p = runs.get((trace, policy, pool))
                 if p:
                     s = read_result(p)[1]
-                    ax.plot(s["step"], s["pages_used"], color=color, linewidth=1.4, label=label)
-            ax.axhline(pool, color=INK2, linestyle="--", linewidth=1.2, label="pool limit")
+                    ax.plot(s["step"], s["pages_used"], color=color, linewidth=pick(1.0, 1.4), label=label)
+            ax.axhline(pool, color=INK2, linestyle="--", linewidth=pick(1.0, 1.2), label="pool limit")
             ax.set_ylim(0, pool * 1.1)
-            ax.set_title(f"pool of {pool} pages")
+            ax.set_title(pick(f"{pool} pages", f"pool of {pool} pages"))
             ax.set_xlabel("scheduler step")
+            if PAPER:
+                ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(
+                    lambda v, _p: f"{v / 1000:g}K" if v >= 1000 else f"{v:g}"))
+                ax.xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(4))
         axes[0].set_ylabel("KV pages in use")
-        fig.legend(*axes[0].get_legend_handles_labels(), fontsize=7.5, loc="upper center", ncol=3)
+        if PAPER:
+            outer_labels(axes, len(pools), "scheduler step", "pages in use")
+            top = top_legend(fig, axes[0].get_legend_handles_labels()[0])
+        else:
+            fig.legend(*axes[0].get_legend_handles_labels(), fontsize=7.5, loc="upper center", ncol=3)
+            top = 0.9
         finish(fig, plots, f"fig3_pages_{trace}.png",
-               f"trace: {trace}   |   scheduler replay: counts do not depend on the hardware", top=0.9)
+               f"trace: {trace}   |   scheduler replay: counts do not depend on the hardware", top=top)
     return True
 
 
@@ -397,12 +523,14 @@ def fig3_evictions(results, plots):
         return False
     d = d[(d["evict_on_admit"] == 0) & (d["pool_pages"] > 0)].copy()
     d["trace"] = d["trace"].map(lambda t: os.path.splitext(os.path.basename(str(t)))[0])
+    if PAPER:
+        return evictions_paper(d, plots)
     for trace in sorted(d["trace"].unique()):
         t = d[d["trace"] == trace]
-        fig, axes = plt.subplots(1, 3, figsize=(12.3, 3.5))
+        fig, axes = plt.subplots(1, 3, figsize=pick((TEXT_W, 2.0), (12.3, 3.5)))
         for ax, (col, ylabel) in zip(axes, [("evictions", "evictions"),
                                             ("regen_tokens", "tokens regenerated"),
-                                            ("steps", "completion time (executed steps)")]):
+                                            ("steps", pick("steps to finish", "completion time (executed steps)"))]):
             a = agg(t, ["policy", "pool_pages"], col)
             for policy, (color, label) in POLICIES.items():
                 s = a[a["policy"] == policy].sort_values("pool_pages")
@@ -412,11 +540,57 @@ def fig3_evictions(results, plots):
             ax.set_xlabel("pool size (pages)")
             ax.set_ylabel(ylabel)
             ax.set_ylim(bottom=0)
-        axes[0].legend(fontsize=7.5)
+            if PAPER:  # 200000 -> 200K
+                ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(
+                    lambda v, _p: f"{v / 1000:g}K" if v >= 1000 else f"{v:g}"))
+        top = 1.0
+        if PAPER:
+            top = top_legend(fig, axes[0].get_legend_handles_labels()[0])
+        else:
+            axes[0].legend(fontsize=7.5)
         rejected = int(t["rejected"].max())
         note = f"trace: {trace}   |   {len(files)} summary file(s), line = median, band = min-max"
         finish(fig, plots, f"fig3_evictions_{trace}.png",
-               note + (f"   |   up to {rejected} request(s) too large for the smallest pool were removed" if rejected else ""))
+               note + (f"   |   up to {rejected} request(s) too large for the smallest pool were removed" if rejected else ""),
+               top=top)
+    return True
+
+
+METRICS = [("evictions", "evictions"), ("regen_tokens", "regen. tokens"), ("steps", "steps to finish")]
+
+
+def evictions_paper(d, plots):
+    """One-column versions: each trace is a column of three panels (evictions, regenerated
+    tokens, steps); the synthetic traces share one figure, uniform on the left."""
+    traces = sorted(d["trace"].unique())
+    synthetic = sorted((t for t in traces if t.startswith("synthetic")), key=lambda t: "mixed" in t)
+    groups = [(f"fig3_evictions_{t}.png", [t]) for t in traces if t not in synthetic]
+    if synthetic:
+        groups.append(("fig3_evictions_synthetic.png", synthetic))
+    k_fmt = matplotlib.ticker.FuncFormatter(lambda v, _p: f"{v / 1000:g}K" if v >= 1000 else f"{v:g}")
+    for name, group in groups:
+        fig, axes = plt.subplots(3, len(group), figsize=(COL_W, 4.1), squeeze=False, sharex="col")
+        for j, trace in enumerate(group):
+            t = d[d["trace"] == trace]
+            for i, (col, ylabel) in enumerate(METRICS):
+                ax = axes[i, j]
+                a = agg(t, ["policy", "pool_pages"], col)
+                for policy, (color, label) in POLICIES.items():
+                    s = a[a["policy"] == policy].sort_values("pool_pages")
+                    if not s.empty:
+                        line(ax, s["pool_pages"], s, color, "os"[policy == "largest"], label)
+                log2_axis(ax, "x", a["pool_pages"].unique())
+                ax.set_ylim(bottom=0)
+                ax.yaxis.set_major_formatter(k_fmt)
+                ax.yaxis.set_major_locator(matplotlib.ticker.MaxNLocator(4))
+                if j == 0:
+                    ax.set_ylabel(ylabel)
+                if i == 2:
+                    ax.set_xlabel("pool size (pages)")
+            if len(group) > 1:
+                axes[0, j].set_title(trace.replace("synthetic_", "") + " lengths")
+        top = top_legend(fig, axes[0, 0].get_legend_handles_labels()[0])
+        finish(fig, plots, name, "", top=top)
     return True
 
 
@@ -438,8 +612,12 @@ def fig4(gpu_rows, gpu_info, plots):
     by_ctx = sk[sk["mode"] == "latency"]
     by_chunk = sk[sk["mode"] == "splitk"]
     npanels = int(not by_ctx.empty) + int(not by_chunk.empty)
-    fig, axes = plt.subplots(1, npanels, figsize=(4.9 * npanels, 3.8), squeeze=False)
-    axes = list(axes[0])
+    if PAPER:  # stacked, to fit one column
+        fig, axes = plt.subplots(npanels, 1, figsize=(COL_W, 0.3 + 2.0 * npanels), squeeze=False)
+        axes = list(axes[:, 0])
+    else:
+        fig, axes = plt.subplots(1, npanels, figsize=(4.9 * npanels, 3.8), squeeze=False)
+        axes = list(axes[0])
     colors = [v[0] for v in IMPLS.values()]
     if not by_ctx.empty:
         ax = axes.pop(0)
@@ -451,10 +629,10 @@ def fig4(gpu_rows, gpu_info, plots):
         ax.axhline(1.0, color=INK2, linewidth=1)
         log2_axis(ax, "x", a["ctx"].unique())
         ax.set_xlabel("context length (tokens)")
-        ax.set_ylabel("split-K speed relative to cuda_opt")
+        ax.set_ylabel(pick("speedup over optimized", "split-K speed relative to cuda_opt"))
         ax.set_yscale("log", base=2)
-        ax.yaxis.set_major_formatter(matplotlib.ticker.ScalarFormatter())
-        ax.set_title(f"split-K vs one block per head (chunk {chunk}, contiguous)")
+        ax.yaxis.set_major_formatter(plain_ticks())
+        ax.set_title(pick(f"by context length (chunk {chunk})", f"split-K vs one block per head (chunk {chunk}, contiguous)"))
         pow2_ylim(ax)
     if not by_chunk.empty:
         ax = axes.pop(0)
@@ -466,13 +644,17 @@ def fig4(gpu_rows, gpu_info, plots):
         ax.axhline(1.0, color=INK2, linewidth=1)
         log2_axis(ax, "x", a["chunk"].unique())
         ax.set_xlabel("chunk size (tokens)")
-        ax.set_ylabel("split-K speed relative to cuda_opt")
+        ax.set_ylabel(pick("speedup over optimized", "split-K speed relative to cuda_opt"))
         ax.set_yscale("log", base=2)
-        ax.yaxis.set_major_formatter(matplotlib.ticker.ScalarFormatter())
-        ax.set_title(f"effect of chunk size, context {ctx}, contiguous")
+        ax.yaxis.set_major_formatter(plain_ticks())
+        ax.set_title(pick(f"by chunk size (context {kilo(ctx)})", f"effect of chunk size, context {ctx}, contiguous"))
         pow2_ylim(ax)
-    fig.legend(*fig.axes[0].get_legend_handles_labels(), fontsize=7.5, loc="upper center", ncol=4)
-    finish(fig, plots, "fig4_splitk.png", top=0.9, note=hw_note(gpu_info, extra="kernel time; above 1 = split-K is faster" + floor_note(gpu_rows)))
+    if PAPER:
+        top = top_legend(fig, fig.axes[0].get_legend_handles_labels()[0])
+    else:
+        fig.legend(*fig.axes[0].get_legend_handles_labels(), fontsize=7.5, loc="upper center", ncol=4)
+        top = 0.9
+    finish(fig, plots, "fig4_splitk.png", top=top, note=hw_note(gpu_info, extra="kernel time; above 1 = split-K is faster" + floor_note(gpu_rows)))
     return True
 
 
@@ -498,9 +680,13 @@ def fig5(occ_files, occ_info, gpu_rows, gpu_info, gpu_meta, plots):
     lat = None
     if not gpu_rows.empty and np.isfinite(sms):
         lat = not_warm(gpu_rows[(gpu_rows["mode"] == "latency") & (gpu_rows["layout"] == "contig")])
-    fig, axes = plt.subplots(1, 1 + int(lat is not None and not lat.empty),
-                             figsize=(5.6 + 4.6 * int(lat is not None and not lat.empty), 3.9), squeeze=False)
-    axes = list(axes[0])
+    two = int(lat is not None and not lat.empty)
+    if PAPER:  # stacked, to fit one column
+        fig, axes = plt.subplots(1 + two, 1, figsize=(COL_W, 2.3 + 2.0 * two), squeeze=False)
+        axes = list(axes[:, 0])
+    else:
+        fig, axes = plt.subplots(1, 1 + two, figsize=(5.6 + 4.6 * two, 3.9), squeeze=False)
+        axes = list(axes[0])
     ax = axes[0]
     kernels = list(dict.fromkeys(o["kernel"]))
     width = 0.38
@@ -511,16 +697,25 @@ def fig5(occ_files, occ_info, gpu_rows, gpu_info, gpu_meta, plots):
                 continue
             color = IMPLS.get(kernel_impl(k), ("#999999",))[0]
             x = i + (j - 0.5) * width
-            ax.bar(x, r["occ"].iloc[0] * scale, width * 0.92, color=color, hatch=hatch, edgecolor="white", linewidth=0.8)
-            ax.text(x, r["occ"].iloc[0] * scale + 1.5, f"{int(r['regs'].iloc[0])}", ha="center", fontsize=6.5, color=INK2)
+            ax.bar(x, r["occ"].iloc[0] * scale, width * 0.92, color=color, hatch=hatch, edgecolor="white", linewidth=pick(0.5, 0.8))
+            ax.text(x, r["occ"].iloc[0] * scale + 1.5, f"{int(r['regs'].iloc[0])}", ha="center",
+                    fontsize=pick(7, 6.5), color=pick(INK, INK2))
     ax.set_xticks(range(len(kernels)))
-    ax.set_xticklabels(kernels, rotation=20, ha="right", fontsize=7.5)
-    ax.set_ylim(0, 130)
-    ax.set_ylabel("theoretical occupancy (% of max warps per SM)")
-    ax.set_title("occupancy per kernel (numbers: registers per thread)")
-    ax.legend(handles=[matplotlib.patches.Patch(facecolor="#bbbbbb", hatch=h, edgecolor="white", label=n)
-                       for h, n in (("", "contiguous"), ("//", "paged"), ("", "grey: split-K combine kernel"))],
-              fontsize=7, loc="upper right", ncol=3)
+    if PAPER:  # basic_scores -> basic\nscores keeps the labels horizontal
+        ax.set_xticklabels([k.replace("_", "\n", 1) for k in kernels], fontsize=7.5, linespacing=1.0)
+        ax.set_ylim(0, 135)
+        ax.set_ylabel("theoretical occupancy (%)")
+        ax.set_title("occupancy per kernel (labels: registers per thread)")
+        ax.legend(handles=[matplotlib.patches.Patch(facecolor="#999999", hatch=h, edgecolor="white", label=n)
+                           for h, n in (("", "contiguous"), ("//", "paged"))], loc="upper right", ncol=2)
+    else:
+        ax.set_xticklabels(kernels, rotation=20, ha="right", fontsize=7.5)
+        ax.set_ylim(0, 130)
+        ax.set_ylabel("theoretical occupancy (% of max warps per SM)")
+        ax.set_title("occupancy per kernel (numbers: registers per thread)")
+        ax.legend(handles=[matplotlib.patches.Patch(facecolor="#bbbbbb", hatch=h, edgecolor="white", label=n)
+                           for h, n in (("", "contiguous"), ("//", "paged"), ("", "grey: split-K combine kernel"))],
+                  fontsize=7, loc="upper right", ncol=3)
     if lat is not None and not lat.empty:
         ax = axes[1]
         ctx = lat["ctx"].max()
@@ -533,13 +728,20 @@ def fig5(occ_files, occ_info, gpu_rows, gpu_info, gpu_meta, plots):
             capacity = sms * match["blocks"].iloc[0]
             s = s.assign(med=s["med"] / capacity, lo=s["lo"] / capacity, hi=s["hi"] / capacity)
             line(ax, s["batch"], s, IMPLS[impl][0], IMPLS[impl][1], IMPLS[impl][2])
-        ax.axhline(1.0, color=INK2, linestyle="--", linewidth=1.2, label="one full wave on the GPU")
-        ax.set_xscale("log", base=2)
+        ax.axhline(1.0, color=INK2, linestyle="--", linewidth=pick(1.0, 1.2), label=pick("one full wave", "one full wave on the GPU"))
+        if PAPER:
+            log2_axis(ax, "x", a["batch"].unique())
+        else:
+            ax.set_xscale("log", base=2)
         ax.set_yscale("log")
         ax.set_xlabel("batch size")
-        ax.set_ylabel("grid blocks / (SMs x resident blocks per SM)")
-        ax.set_title(f"how full the GPU is, context {ctx}")
-        ax.legend(fontsize=7.5)
+        ax.set_ylabel(pick("grid size (waves)", "grid blocks / (SMs x resident blocks per SM)"))
+        ax.set_title(pick(f"how full the GPU is, context {kilo(ctx)}", f"how full the GPU is, context {ctx}"))
+        if PAPER:  # headroom above the split-K line for a two-column legend
+            ax.set_ylim(top=ax.get_ylim()[1] * 100)
+            ax.legend(loc="upper left", ncol=2, columnspacing=0.8)
+        else:
+            ax.legend(fontsize=7.5)
     finish(fig, plots, "fig5_occupancy.png", hw_note(occ_info, extra="theoretical occupancy, no hardware counters"))
     return True
 
@@ -550,7 +752,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--results", default="results")
     ap.add_argument("--plots", default="plots")
+    ap.add_argument("--paper", action="store_true",
+                    help="size figures for the two-column report (true-size fonts, notes left to captions)")
     args = ap.parse_args()
+    global PAPER
+    PAPER = args.paper
     os.makedirs(args.plots, exist_ok=True)
     style()
 
