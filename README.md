@@ -3,6 +3,8 @@
 **Keep or Evict? CUDA Paged KV-Cache Attention under GPU Memory Pressure**
 ECE 759: High Performance Computing, Fall 2026. Team: Huy Nguyen, Tan Bui, Tuan Tai Nguyen, Tu Pham.
 
+> **Note on the commit history.** Only Huy and Tan had CHTC accounts, so all four of us worked together on their two laptops. We tested changes locally and on CHTC and pushed only once everything built and passed, to avoid breaking the shared repo. The commits therefore appear under two names and late in the project, but all four members contributed equally and regularly from November on. Sorry for any inconvenience.
+
 A single-layer benchmark of LLM decode attention with a paged KV cache. Each running request adds one query token per step and attends over its cached keys and values. We compare a sequential CPU reference, an OpenMP version and three CUDA kernels; measure what paging costs against a contiguous layout; and replay request traces derived from LMSYS-Chat-1M in a fixed GPU memory pool, where two eviction policies decide which request loses its cache.
 
 This is a measurement tool, not a serving system: the K/V values are synthetic, there is one layer, and there is no model.
